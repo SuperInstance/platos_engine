@@ -1,0 +1,27 @@
+services:
+  # Resident FP4/FP8 first-mile model with prefix caching for frozen-context fan-out
+  inference:
+    image: lmsysorg/sglang:latest
+    runtime: nvidia
+    network_mode: host
+    ipc: host
+    volumes:
+      - ${HF_CACHE:-~/.cache/huggingface}:/root/.cache/huggingface
+    command: >
+      python3 -m sglang.launch_server
+      --model-path ${LOCAL_MODEL:-Qwen/Qwen2.5-14B-Instruct-AWQ}
+      --host 127.0.0.1
+      --port 8000
+      --enable-radix-cache
+      --mem-fraction-static 0.65
+
+  # Sandboxed worker for ground-truth simulations (no network access)
+  sim-sandbox:
+    image: python:3.11-slim
+    network_mode: none
+    read_only: true
+    tmpfs:
+      - /tmp:size=256M
+    mem_limit: 2g
+    cpus: 2.0
+    command: ["sleep", "infinity"]
