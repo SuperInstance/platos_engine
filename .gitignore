@@ -1,0 +1,22 @@
+# Python
+__pycache__/
+*.py[cod]
+.venv/
+*.egg-info/
+dist/
+
+# Secrets & local configs
+.env
+*.local.yaml
+
+# Runtime blackboard / scratchpads / simulation artifacts
+state/
+scratch/
+*.safetensors
+*.gguf
+*.bin
+*.pt
+
+# Editors / OS
+.vscode/
+.DS_Store
