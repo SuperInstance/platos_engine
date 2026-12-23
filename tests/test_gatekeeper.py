@@ -110,9 +110,7 @@ def test_rejects_oversized_delta(board: Blackboard) -> None:
         Gatekeeper(max_delta_bytes=64).commit(board, proposal)
 
 
-def test_stale_write_is_rejected_without_mutation(
-    board: Blackboard, make_proposal
-) -> None:
+def test_stale_write_is_rejected_without_mutation(board: Blackboard, make_proposal) -> None:
     gatekeeper = Gatekeeper()
     gatekeeper.commit(board, make_proposal("first"))
     before = board.model_copy(deep=True)
@@ -121,9 +119,7 @@ def test_stale_write_is_rejected_without_mutation(
     assert board == before
 
 
-def test_batch_is_atomic_when_one_proposal_is_invalid(
-    board: Blackboard, make_proposal
-) -> None:
+def test_batch_is_atomic_when_one_proposal_is_invalid(board: Blackboard, make_proposal) -> None:
     invalid = make_proposal("transcript", "line\n" * 10)
     with pytest.raises(GatekeeperError):
         Gatekeeper().commit_many(board, [make_proposal("valid"), invalid])
@@ -132,9 +128,7 @@ def test_batch_is_atomic_when_one_proposal_is_invalid(
     assert board.history == []
 
 
-def test_batch_commits_in_order_with_one_base_sequence(
-    board: Blackboard, make_proposal
-) -> None:
+def test_batch_commits_in_order_with_one_base_sequence(board: Blackboard, make_proposal) -> None:
     committed = Gatekeeper().commit_many(
         board,
         [
