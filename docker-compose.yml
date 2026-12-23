@@ -1,7 +1,8 @@
 services:
-  # Resident FP4/FP8 first-mile model with prefix caching for frozen-context fan-out
+  # Development serving example, not a verified Thor deployment. Pin SGLANG_IMAGE
+  # to a reviewed, platform-compatible digest before reproducible deployment.
   inference:
-    image: lmsysorg/sglang:latest
+    image: ${SGLANG_IMAGE:-lmsysorg/sglang:latest}
     runtime: nvidia
     network_mode: host
     ipc: host
@@ -15,13 +16,26 @@ services:
       --enable-radix-cache
       --mem-fraction-static 0.65
 
-  # Sandboxed worker for ground-truth simulations (no network access)
+  # Long-running offline execution target used by SandboxWorker through docker exec.
+  # Defense in depth only: review docs/SECURITY.md before running untrusted code.
   sim-sandbox:
-    image: python:3.11-slim
+    image: ${SIM_IMAGE:-python:3.11-slim}
+    container_name: sim-sandbox
     network_mode: none
     read_only: true
+    init: true
+    user: "65532:65532"
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    pids_limit: 128
+    environment:
+      HOME: /tmp
+      PYTHONDONTWRITEBYTECODE: "1"
+      PYTHONNOUSERSITE: "1"
     tmpfs:
-      - /tmp:size=256M
+      - /tmp:size=64m,mode=1777,noexec,nosuid,nodev
     mem_limit: 2g
     cpus: 2.0
     command: ["sleep", "infinity"]
