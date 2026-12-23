@@ -222,7 +222,9 @@ async def test_concurrent_stale_worker_cannot_overwrite_newer_turn(board: Blackb
     cloud.release.set()
     results = await asyncio.gather(first.task, second.task)
     assert sum(len(result.committed) for result in results) == 1
-    assert sum("Rejected stale delta" in error for result in results for error in result.errors) == 1
+    assert (
+        sum("Rejected stale delta" in error for result in results for error in result.errors) == 1
+    )
     assert board.seq == 1
 
 
@@ -280,11 +282,7 @@ async def test_mocked_end_to_end_router_worker_commit_and_projection(
             raise AssertionError(f"unexpected task: {task}")
         return httpx.Response(
             200,
-            json={
-                "choices": [
-                    {"message": {"content": content}, "finish_reason": "stop"}
-                ]
-            },
+            json={"choices": [{"message": {"content": content}, "finish_reason": "stop"}]},
         )
 
     transport = httpx.MockTransport(handler)
