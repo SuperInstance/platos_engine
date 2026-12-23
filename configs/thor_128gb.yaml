@@ -1,49 +1,44 @@
-# configs/thor_128gb.yaml
-# Plato's Engine — Jetson AGX Thor (128GB Unified Memory / Blackwell)
-
+# Jetson AGX Thor starting point. Hardware compatibility and latency are unverified
+# until measured on the target; see docs/JETSON_THOR.md.
 engine:
   name: "platos-engine"
-  mode: "first_mile"           # Low-latency two-way orchestrator
+  mode: "first_mile"
   log_level: "INFO"
 
-# Resident local inference engine (matches docker-compose.yml `inference` service)
 local_inference:
   backend: "sglang"
   api_base: "${LOCAL_API_BASE:-http://127.0.0.1:8000/v1}"
   model: "${LOCAL_MODEL:-Qwen/Qwen2.5-14B-Instruct-AWQ}"
-  api_key: "EMPTY"
+  api_key: "${LOCAL_API_KEY:-EMPTY}"
   temperature: 0.4
   max_tokens: 512
   request_timeout_sec: 15.0
-  # Keep mission frame pinned at token 0 for RadixAttention / prefix caching
+  # Exact shared prompt context makes prefix reuse possible; it does not prove a hit.
   prefix_cache:
     enabled: true
     pin_mission_frame: true
-    max_state_diff_tokens: 600
+    max_state_diff_chars: 12000
 
-# The Forms (Authoritative Shared State / Blackboard)
 blackboard:
   storage_dir: "./state"
   persist_snapshots: true
   max_history_deltas: 25
-  # Strict separation: only Gatekeeper commits to authoritative state
-  allow_direct_worker_writes: false
 
-# The Gatekeeper (Deterministic Reducer)
 gatekeeper:
   enforce_goal_immutability: true
   reject_prose_transcripts: true
   max_delta_bytes: 4096
 
-# First-Mile Router thresholds (decides Local vs. Phone vs. Fan-Out vs. Simulate)
+# Deterministic precedence: simulate -> fan-out -> phone-a-friend -> local.
 router:
-  confidence_threshold: 0.72       # Below this -> Phone-a-Friend (cloud escalation)
-  ambiguity_threshold: 0.65        # Above this -> Frozen-Context Fan-Out
+  confidence_threshold: 0.72       # Below this -> phone-a-friend.
+  ambiguity_threshold: 0.65        # At or above this -> fan-out.
   require_sim_for_quantitative: true
 
-# 1. Phone-a-Friend (Async Cloud Escalation)
 cloud_escalation:
-  enabled: true
+  # Disabled by default. Enabling can incur provider cost and sends prompt context
+  # to the configured provider. A cloud API key is required for escalation.
+  enabled: false
   api_base: "${CLOUD_API_BASE:-https://api.openai.com/v1}"
   api_key: "${CLOUD_API_KEY:-}"
   model: "${CLOUD_MODEL:-gpt-4o}"
@@ -51,7 +46,6 @@ cloud_escalation:
   emit_filler_on_async: true
   filler_phrase: "Checking that against the larger model—one second."
 
-# 2. Frozen-Context Fan-Out (Parallel branches sharing the pinned KV cache)
 fanout:
   enabled: true
   max_branches: 4
@@ -67,10 +61,10 @@ fanout:
     - name: "verifier"
       prompt: "Check whether the proposal strictly satisfies the pinned goal."
 
-# 3. Simulate (Sandboxed execution via docker-compose `sim-sandbox` service)
 simulation:
   enabled: true
   container_name: "sim-sandbox"
   exec_timeout_sec: 20
   max_stdout_bytes: 8192
-  allow_network: false
+  max_script_bytes: 16000
+  allow_network: false             # True is rejected by SandboxWorker.
