@@ -108,9 +108,7 @@ class Engine:
                     raise EngineError("cloud escalation is not configured")
                 proposal = await self.cloud.propose(turn, snapshot)
                 committed.append(await self.gatekeeper.commit_async(self.board, proposal))
-                answer = await self.responder.respond(
-                    turn, self.gatekeeper.snapshot(self.board)
-                )
+                answer = await self.responder.respond(turn, self.gatekeeper.snapshot(self.board))
             elif decision.action == RouteAction.FAN_OUT:
                 if self.fanout is None:
                     raise EngineError("fan-out is not configured")
@@ -121,9 +119,7 @@ class Engine:
                 committed.extend(
                     await self.gatekeeper.commit_many_async(self.board, outcome.proposals)
                 )
-                answer = await self.responder.respond(
-                    turn, self.gatekeeper.snapshot(self.board)
-                )
+                answer = await self.responder.respond(turn, self.gatekeeper.snapshot(self.board))
             elif decision.action == RouteAction.SIMULATE:
                 if self.sandbox is None:
                     raise EngineError("simulation is not configured")
@@ -134,9 +130,7 @@ class Engine:
                     snapshot.seq,
                 )
                 committed.append(await self.gatekeeper.commit_async(self.board, result.proposal))
-                answer = await self.responder.respond(
-                    turn, self.gatekeeper.snapshot(self.board)
-                )
+                answer = await self.responder.respond(turn, self.gatekeeper.snapshot(self.board))
             else:  # pragma: no cover - exhaustive enum guard
                 raise EngineError(f"unsupported route {decision.action}")
             return TurnResult(
