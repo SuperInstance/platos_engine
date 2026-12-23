@@ -68,9 +68,7 @@ def test_rejects_raw_prose_transcript(board: Blackboard, value: object) -> None:
         ({"x": {1: 2}}, "keys must be strings"),
     ],
 )
-def test_rejects_invalid_nested_values(
-    board: Blackboard, value: object, message: str
-) -> None:
+def test_rejects_invalid_nested_values(board: Blackboard, value: object, message: str) -> None:
     proposal = DeltaProposal(
         source=DeltaSource.CLOUD,
         agent_id="cloud-1",
