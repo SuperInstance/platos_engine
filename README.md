@@ -1,195 +1,197 @@
 # Plato's Engine
 
-> *Most multi-agent systems are trapped in the cave, arguing over shadows of summarized transcripts. **Plato's Engine** keeps the Forms pinned in memory.*
+> Agents should not need to reason over an increasingly lossy transcript of what other agents said. Plato's Engine gives them a compact, authoritative state and makes every write pass through one deterministic reducer.
 
-A low-latency, shared-state multi-agent orchestrator built for **NVIDIA Jetson AGX Thor (128GB Unified Memory / Blackwell)**. Designed for real-time, two-way first-mile interactions where a resident local model stays hot for conversation and dynamically decides when to:
+Plato's Engine is a Python 3.11+ shared-state orchestrator with four routes:
 
-1. **Phone-a-Friend** — escalate asynchronously to a cloud frontier API without breaking conversational pacing.
-2. **Fan Out (Frozen Context)** — fork parallel agent branches sharing a single pinned KV cache prefix to explore tradeoffs without polluting the live loop.
-3. **Simulate** — spin up a sandboxed worker to test quantitative or physical claims against ground truth instead of hallucinating.
+- **Local** — answer directly with the local OpenAI-compatible model.
+- **Phone-a-Friend** — asynchronously obtain one structured delta from a cloud model.
+- **Fan-Out** — run up to four role branches concurrently and atomically commit the successful proposals.
+- **Simulate** — execute generated Python in a preconfigured offline Docker container and commit a structured simulation result.
 
----
+The Jetson AGX Thor is a **target platform**, not a validated deployment. This repository currently proves its orchestration logic with deterministic tests and mocked transports. It does not claim measured sub-second latency, KV-cache hits, Thor compatibility, streaming voice, or production-grade isolation for hostile code.
 
-## Why "Plato's Engine"?
+## The idea: Forms, Shadows, and one writer
 
-In most multi-agent frameworks, agents pass prose transcripts back and forth like a game of telephone. By the third hop, constraints erode and the mission drifts—agents are reasoning over **shadows**.
+- **The Forms** are the `Blackboard`: an immutable `MissionFrame`, structured facts, simulation results, open questions, notes, and bounded delta history.
+- **The Shadows** are bounded, deterministic projections shown to models. Workers receive deep snapshots rather than a mutable live board.
+- **The Gatekeeper** is the only writer. It validates structured `DeltaProposal` objects, rejects stale writes, serializes concurrent writers, and publishes state only after the whole commit succeeds.
 
-Plato's Engine separates **ephemeral scratchpads** from **authoritative state**:
-
-- **The Forms (`state.py` — Shared State / Blackboard):** A compact, immutable `MissionFrame` holding the active goal, hard constraints, and success criteria—plus structured `facts`, `sim_results`, `open_questions`, and bounded `history`.
-- **The Shadows (Agent Views):** Each agent reads a minimal, fixed-shape projection of the state (`render_prefix()` + `render_state_diff()`) and proposes structured `DeltaProposal` updates back.
-- **The Gatekeeper (`gatekeeper.py` — Deterministic Reducer):** The *only* path allowed to mutate the blackboard. It rejects attempts to overwrite reserved goal keys, oversized payloads, and raw multi-line prose transcripts so semantic drift can't compound.
-
----
+Models propose assessments and deltas. Deterministic code owns routing, provenance, freshness checks, and state mutation.
 
 ## Architecture
 
 ```text
-                         ┌─────────────────────────────────────┐
-                         │      Authoritative Shared State     │
-                         │ (MissionFrame + Facts + Sim + Δ)    │
-                         └──────────────────▲──────────────────┘
-                                            │
-                       ┌────────────────────┴────────────────────┐
-                       │         Gatekeeper / Reducer            │
-                       │ (Enforces immutability, size, schema)   │
-                       └───────▲────────────▲────────────▲───────┘
-                               │            │            │
-         ┌─────────────────────┴┐   ┌───────┴───────┐   ┌┴─────────────────────┐
-         │   1. Phone-a-Friend  │   │  2. Fan-Out   │   │    3. Simulate       │
-         │   Async Cloud API    │   │ Frozen Prefix │   │ Sandboxed Code/Phys  │
-         │  (Filler + Injection)│   │  (KV Sharing) │   │   (Ground Truth)     │
-         └──────────────────────┘   └───────────────┘   └──────────────────────┘
-                                            ▲
-                                            │
-                         ┌──────────────────┴──────────────────┐
-                         │   First-Mile Local Orchestrator     │
-                         │  (Resident FP4/FP8 on AGX Thor)     │
-                         │      Real-Time Voice / Text I/O     │
-                         └─────────────────────────────────────┘
-
+                              ┌──────────────────────────┐
+                              │ Immutable MissionFrame   │
+                              │ + authoritative state    │
+                              └─────────────▲────────────┘
+                                            │ deep snapshot
+User turn ──▶ Engine ──▶ Router assessment ─┤
+                         deterministic      │
+                         thresholds         ▼
+                  ┌───────────┬─────────────┬──────────────┐
+                  │           │             │              │
+                Local       Cloud         Fan-out        Simulate
+                              │             │              │
+                              └─────────────┴──────┬───────┘
+                                                   ▼
+                                        structured DeltaProposal
+                                                   │
+                                                   ▼
+                                      serialized Gatekeeper commit
+                                                   │
+                                                   ▼
+                                      updated authoritative board
+                                                   │
+                                                   ▼
+                                      local user-facing response
 ```
 
----
+Routing precedence is deliberate:
 
-## Repository Structure
+1. A quantitative request requiring simulation selects `simulate`.
+2. Ambiguity **at or above** its threshold selects `fan-out`.
+3. Confidence **below** its threshold selects `phone-a-friend`.
+4. Otherwise, the turn stays `local`.
+
+The model supplies confidence, ambiguity, and whether simulation is needed; it does not choose the final route.
+
+## What is implemented
+
+- OpenAI-compatible async chat-completions client with JSON Schema response requests and local Pydantic validation.
+- Explicit errors for HTTP, transport, malformed, schema-invalid, empty, and truncated responses. There is no silent fallback to unconstrained output.
+- Exact shared fan-out context: all branches receive the same first system message; only the later role instruction differs.
+- Concurrent fan-out with per-branch failure capture and atomic commit of successful proposals.
+- Cloud filler exposed when the turn handle is created, **after routing and before the cloud worker finishes**.
+- Offline Docker execution with bounded script input, stdout, stderr, and wall-clock client wait. No host-Python fallback.
+- Optimistic concurrency through `expected_seq`; a worker based on stale state cannot commit over a newer turn.
+- Serialized writers, atomic batch updates, deep-copy candidates, and same-directory atomic snapshot replacement.
+- Bounded JSON state projections with explicit omission counts.
+- One-shot CLI and an interactive text REPL that permits background turn completion.
+- A deterministic, fully offline mocked demonstration.
+
+## What is not yet proven
+
+- No SGLang/vLLM server was contacted by the test suite. Equal prompt text makes prefix reuse possible; it does **not** establish a cache hit or “zero re-prefill.” Provider chat templates and server behavior determine the actual token prefix.
+- No latency, TTFT, memory-residency, throughput, energy, or cache-hit benchmark has been recorded on Thor.
+- No real cloud request is made by tests or the offline demo. Enabling a provider can disclose prompt context and incur cost.
+- Docker hardening is defense in depth, not a complete security boundary for adversarial code. A client timeout does not prove that every descendant inside the container exited.
+- Snapshot files are written but are not yet used to restore a board on startup.
+- The text loop is implemented; streaming STT/TTS and voice interruption handling are not.
+- `RuleRouter` is a transparent development heuristic, not a calibrated confidence estimator. Quantitative routes still require a script; use the structured router for model-generated simulations.
+
+See [docs/VALIDATION.md](docs/VALIDATION.md) for the exact evidence boundary and [docs/JETSON_THOR.md](docs/JETSON_THOR.md) for target bring-up.
+
+## Quick start: no services required
+
+```bash
+git clone https://github.com/SuperInstance/platos_engine.git
+cd platos_engine
+python3 -m pip install -e ".[dev]"
+make demo
+make check
+```
+
+`make demo` runs the real router, cloud worker, Gatekeeper, responder, and state projection over an in-process mocked HTTP transport. It makes no model, cloud, Docker, or hardware requests.
+
+`make check` runs lint, formatting checks, tests, CLI smoke checks, and package builds. Model servers and Docker are not required.
+
+## Run against a local model
+
+1. Review `configs/thor_128gb.yaml` and `docker-compose.yml`.
+2. Copy the environment template and set values locally:
+
+   ```bash
+   cp .env.example .env
+   ```
+
+3. Pin `SGLANG_IMAGE` and `SIM_IMAGE` to reviewed images compatible with your platform. The mutable defaults are development examples, not reproducible deployment inputs.
+4. Start the services on a suitable Linux/NVIDIA host:
+
+   ```bash
+   docker compose config
+   make up
+   ```
+
+5. In another shell, validate configuration and start text mode:
+
+   ```bash
+   python3 -m platos_engine --config configs/thor_128gb.yaml --check
+   make loop
+   ```
+
+Process one turn without entering the REPL:
+
+```bash
+python3 -m platos_engine \
+  --config configs/thor_128gb.yaml \
+  --goal "Design a reliable first-mile router." \
+  --once "Compare two implementation options."
+```
+
+Use `--rule-router` only for deterministic route debugging. It still needs a local model for final responses, and it does not synthesize simulation programs.
+
+Cloud escalation is disabled by default. Enable it only after reviewing the provider, data disclosure, model schema support, and potential cost. Put the real key in `.env`, never in version control.
+
+## Configuration
+
+`${NAME:-default}` placeholders are expanded recursively after `.env` loading. Existing process environment values take precedence over `.env` entries.
+
+| Section | Controls |
+| --- | --- |
+| `local_inference` | Endpoint, model, request limits, and state projection characters |
+| `blackboard` | Snapshot directory, persistence, and retained history |
+| `gatekeeper` | Reserved mission keys, transcript rejection, and delta bytes |
+| `router` | Confidence/ambiguity thresholds and simulation precedence |
+| `cloud_escalation` | Optional provider, timeout, and post-route filler |
+| `fanout` | Role prompts, branch limit, and branch generation settings |
+| `simulation` | Container name, client timeout, script bytes, and output bytes |
+
+Character limits are transport safeguards, not tokenizer-specific token limits. Structured-output schema support varies by provider and model; validate it against the exact serving stack you deploy.
+
+## Failure semantics
+
+- Worker or inference failure produces a `TurnResult` with errors; it does not authorize an invented answer or direct state write.
+- A failed cloud or simulation proposal commits nothing.
+- Successful fan-out branches may commit while failed branches are reported as warnings. If every branch fails, nothing commits.
+- If final response generation fails after a successful commit, the committed deltas remain visible in the result and board.
+- A stale proposal is rejected rather than merged automatically.
+- Snapshot persistence failure leaves the live board unchanged.
+
+## Repository map
 
 ```text
 platos_engine/
-├── configs/
-│   └── thor_128gb.yaml          # Runtime config (local model, router, fan-out, sandbox)
 ├── platos_engine/
-│   ├── __init__.py              # Public exports (Blackboard, Gatekeeper, MissionFrame)
-│   ├── __main__.py              # Enables `python -m platos_engine`
-│   ├── cli.py                   # CLI entrypoint & ${ENV_VAR} config loader
-│   ├── state.py                 # The Forms: immutable MissionFrame & Delta schemas
-│   └── gatekeeper.py            # Deterministic drift-checking reducer & snapshotter
-├── tests/
-│   └── test_gatekeeper.py       # Unit tests for immutability & transcript rejection
-├── docker-compose.yml           # SGLang server (RadixAttention) + offline sim-sandbox
-├── Makefile                     # Common dev & runtime commands
-├── pyproject.toml               # Dependencies, ruff config, and `platos` CLI script
-├── .env.example                 # Environment variable template
-├── AGENTS.md                    # Architectural rules for contributors & coding agents
-└── README.md
-
+│   ├── engine.py          # Async orchestration and turn results
+│   ├── router.py          # Structured assessment + deterministic decisions
+│   ├── inference.py       # Validated OpenAI-compatible transport
+│   ├── prompts.py         # Shared context construction and alignment hash
+│   ├── state.py           # Mission, deltas, board, bounded projections
+│   ├── gatekeeper.py      # Atomic serialized state commits
+│   ├── workers/           # Local, cloud, fan-out, and sandbox workers
+│   ├── config.py          # YAML and optional .env loading
+│   ├── cli.py             # Text CLI and runtime construction
+│   └── demo.py            # Fully offline mocked vertical slice
+├── configs/thor_128gb.yaml
+├── tests/                 # Unit, adversarial, concurrency, and integration tests
+├── docs/                  # Architecture, security, validation, and bring-up
+├── docker-compose.yml
+└── .github/workflows/ci.yml
 ```
 
----
+## Contributing
 
-## Key Features
+Read [AGENTS.md](AGENTS.md) before changing the architecture. Preserve the one-writer rule, keep generated code off the host, and separate measurements from aspirations. Run `make check` before submitting a change.
 
-* **Flat, Predictable Latency:** Because the local model only sees the pinned `MissionFrame` + compact `render_state_diff()` + current turn, context size stays flat and TTFT stays sub-second.
-* **Zero-Reprefill Fan-Out:** Keeps the mission frame strictly at token 0 so **SGLang RadixAttention** (`--enable-radix-cache`) can fork parallel reasoning branches off the exact same prefilled KV cache.
-* **Async Escalation:** Fires cloud API calls asynchronously while emitting an optional conversational filler phrase, seamlessly injecting the structured delta when it returns.
-* **Reality-Check Sandboxing:** Routes verifiable math, timing, scheduling, and systems questions into an isolated `sim-sandbox` container (`network_mode: none`, `read_only: true`).
-* **Unified Memory Residency:** Sized for Thor's 128GB unified memory so the first-mile model, router, and shared state stay resident without swapping.
+Detailed design and operational boundaries:
 
----
-
-## Hardware Target
-
-| Component | Target |
-| --- | --- |
-| **Platform** | NVIDIA Jetson AGX Thor (128GB Unified Memory) |
-| **Architecture** | Blackwell (native NVFP4 / FP8 Tensor Cores) |
-| **Serving Stack** | SGLang (`--enable-radix-cache`), vLLM, or TensorRT-LLM |
-| **Sandbox** | Docker (`python:3.11-slim`, no network, read-only rootfs) |
-
----
-
-## Quick Start
-
-### 1. Clone & Configure Environment
-
-```bash
-git clone [https://github.com/SuperInstance/platos_engine.git](https://github.com/SuperInstance/platos_engine.git)
-cd platos_engine
-cp .env.example .env
-# Edit .env with your CLOUD_API_KEY and preferred LOCAL_MODEL
-
-```
-
-### 2. Install Package
-
-```bash
-pip install -e ".[dev]"
-
-```
-
-### 3. Start Local Inference & Simulation Sandbox
-
-```bash
-make up
-
-```
-
-This launches:
-
-* **`inference`**: SGLang server on `127.0.0.1:8000` with `--enable-radix-cache` and `--mem-fraction-static 0.65`.
-* **`sim-sandbox`**: Offline, read-only Python container (`2g` RAM, `2.0` CPUs) for ground-truth simulations.
-
-### 4. Run the Engine & Tests
-
-```bash
-# Run unit tests for Gatekeeper invariants
-make test
-
-# Lint codebase
-make lint
-
-# Start the orchestrator loop
-make loop
-
-```
-
-You can also invoke the CLI directly with a custom pinned goal:
-
-```bash
-platos --config configs/thor_128gb.yaml --goal "Design a low-latency first-mile router for Thor."
-
-```
-
----
-
-## Configuration (`configs/thor_128gb.yaml`)
-
-All runtime behavior is controlled from `configs/thor_128gb.yaml` with `${ENV_VAR:-default}` substitution from `.env`:
-
-| Section | Purpose |
-| --- | --- |
-| `local_inference` | SGLang endpoint, model, and prefix-cache pinning settings |
-| `blackboard` | Snapshot persistence (`./state`), delta history cap, write guards |
-| `gatekeeper` | Goal immutability, prose-transcript rejection, `max_delta_bytes` |
-| `router` | Confidence and ambiguity thresholds for cloud vs. fan-out vs. sim |
-| `cloud_escalation` | Async API endpoint, timeout, and filler phrase |
-| `fanout` | Branch count and role prompts (`skeptic`, `builder`, `systems`, `verifier`) |
-| `simulation` | `sim-sandbox` container target, timeout, and stdout cap |
-
----
-
-## Architectural Rules (`AGENTS.md`)
-
-1. **Never pass raw prose transcripts between agents.** All inter-agent communication flows through the authoritative blackboard via structured deltas.
-2. **Preserve prefix-cache alignment.** Keep the frozen mission frame strictly at token 0 so RadixAttention hits stay warm during fan-out.
-3. **Ephemeral vs. Committed.** Worker scratchpads and fan-out branches must never mutate top-level goal state directly—only `Gatekeeper` commits deltas.
-4. **No blocking I/O in the first-mile loop.** Cloud escalations and simulations run asynchronously without stalling real-time turn-taking.
-
----
-
-## Roadmap
-
-* [x] **Phase 1 — Core Blackboard & Gatekeeper:** Immutable `MissionFrame`, `DeltaProposal`, deterministic drift-checking reducer, CLI config loader, and unit tests.
-* [ ] **Phase 2 — First-Mile Router:** Parallel structured-output router (`local` / `phone-a-friend` / `fan-out` / `simulate`).
-* [ ] **Phase 3 — Live Async Workers:** Implement `workers/cloud.py`, `workers/fanout.py` (KV prefix sharing), and `workers/sandbox.py`.
-* [ ] **Phase 4 — Interactive REPL & Voice Loop:** Integrate streaming STT/TTS with async filler injection for cloud escalations.
-
----
+- [Architecture](docs/ARCHITECTURE.md)
+- [Security](docs/SECURITY.md)
+- [Validation](docs/VALIDATION.md)
+- [Jetson Thor bring-up](docs/JETSON_THOR.md)
 
 ## License
 
-MIT
-
-```
-
-```
+MIT — see [LICENSE](LICENSE).
