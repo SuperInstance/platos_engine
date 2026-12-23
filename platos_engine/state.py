@@ -125,7 +125,12 @@ class Blackboard(BaseModel):
                 "seq": self.seq,
                 **projected,
                 "recent_deltas": [
-                    {"seq": delta.seq, "source": delta.source.value, "op": delta.op, "key": delta.key}
+                    {
+                        "seq": delta.seq,
+                        "source": delta.source.value,
+                        "op": delta.op,
+                        "key": delta.key,
+                    }
                     for delta in self.history[-delta_limit:]
                 ]
                 if delta_limit
