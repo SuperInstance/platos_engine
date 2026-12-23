@@ -1,0 +1,11 @@
+include .env.example
+include AGENTS.md
+include LICENSE
+include Makefile
+include README.md
+include docker-compose.yml
+recursive-include configs *.yaml
+recursive-include docs *.md
+recursive-include tests *.py
+global-exclude *.py[cod]
+global-exclude __pycache__
