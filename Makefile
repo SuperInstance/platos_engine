@@ -1,4 +1,9 @@
-.PHONY: up down logs loop test lint
+PYTHON ?= python3
+
+.PHONY: install up down logs loop demo test lint format-check smoke build check
+
+install:
+	$(PYTHON) -m pip install -e ".[dev]"
 
 up:
 	docker compose up -d
@@ -10,10 +15,25 @@ logs:
 	docker compose logs -f inference
 
 loop:
-	python -m platos_engine --config configs/thor_128gb.yaml
+	$(PYTHON) -m platos_engine --config configs/thor_128gb.yaml
+
+demo:
+	$(PYTHON) -m platos_engine.demo
 
 test:
-	pytest -q
+	$(PYTHON) -m pytest -q
 
 lint:
-	ruff check .
+	$(PYTHON) -m ruff check .
+
+format-check:
+	$(PYTHON) -m ruff format --check .
+
+smoke:
+	$(PYTHON) -m platos_engine --help > /dev/null
+	$(PYTHON) -m platos_engine --config configs/thor_128gb.yaml --check
+
+build:
+	$(PYTHON) -m build
+
+check: lint format-check test smoke build
