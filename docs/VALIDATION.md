@@ -1,0 +1,63 @@
+# Validation and evidence boundary
+
+## Reproduced baseline failures
+
+At public baseline commit `147516f63d1178f7fb415796a5945f5d3eb6dd1d`:
+
+- `make test` failed collection with `ModuleNotFoundError: No module named 'platos_engine'` because package modules were at repository root.
+- `make loop` failed with `No module named platos_engine` for the same layout reason.
+- `make lint` could not find Ruff in the original environment.
+- The handoff's missing-license claim was stale: `LICENSE` already existed.
+
+The package is now under `platos_engine/`, tests under `tests/`, and Makefile commands consistently use the selected Python interpreter through `python3 -m ...`.
+
+## Deterministic verification
+
+The suite covers:
+
+- mission immutability and deterministic prefix rendering;
+- strict UTF-8 JSON sizing and non-finite rejection;
+- bounded state projections and omission counts;
+- reserved keys, prose transcripts, invalid nested keys, depth, node, and byte limits;
+- stale writes and all-or-nothing batch behavior;
+- persistence failure without live-state mutation;
+- concurrent writer serialization and bounded history;
+- every routing precedence rule and threshold boundary;
+- structured request payloads, malformed envelopes, truncation, schema failure, HTTP status, and transport failure;
+- exact fan-out shared context and actual concurrent branch startup;
+- partial fan-out failure and all-branch failure;
+- cloud filler before worker release and no commit on worker failure;
+- stale concurrent cloud turns;
+- simulation argv, provenance, output caps, malformed JSON, nonzero status, timeout, unavailable Docker, and no host fallback;
+- static Compose security settings and pinned CI actions;
+- a real router → cloud worker → Gatekeeper → responder → `render_state_diff()` turn over mocked HTTP;
+- the same vertical slice through `python3 -m platos_engine.demo`.
+
+The process tests use controlled fake subprocess handles. They do not execute generated scripts on the host. HTTP tests use `httpx.MockTransport`; `.invalid` demo endpoints are never contacted.
+
+Run locally:
+
+```bash
+make check
+make demo
+```
+
+CI runs the same deterministic checks on Python 3.11 and 3.12 without model credentials or Docker.
+
+## What a passing suite proves
+
+It proves the implemented Python behavior under the tested inputs: route selection, concurrency controls, validation, commit semantics, prompt alignment, bounded process I/O, and configuration assertions. It also proves that the wheel and source distribution can be built in the validation environment.
+
+## What it does not prove
+
+A green suite is not evidence of:
+
+- a live SGLang, vLLM, or cloud request;
+- RadixAttention cache hits or avoided prefill;
+- sub-second TTFT, flat latency, or a particular Thor memory footprint;
+- Docker daemon acceptance of the Compose file on every platform;
+- resistance to sandbox escape or malicious native dependencies;
+- Jetson Thor, GPU, STT/TTS, or voice compatibility;
+- production security, reliability, or provider schema support.
+
+Record those as separate, environment-scoped results with exact commits, image digests, model identifiers, configuration, and raw measurements. Preserve negative and contradictory results rather than replacing them with a later pass.
