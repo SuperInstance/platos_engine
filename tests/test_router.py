@@ -56,7 +56,10 @@ def test_deterministic_precedence_and_boundaries(
 
 
 def test_quantitative_can_be_explicitly_local() -> None:
-    assert route(assessment(quantitative=True), require_sim_for_quantitative=False) == RouteAction.LOCAL
+    assert (
+        route(assessment(quantitative=True), require_sim_for_quantitative=False)
+        == RouteAction.LOCAL
+    )
 
 
 @pytest.mark.parametrize("threshold", [-0.1, 1.1])
