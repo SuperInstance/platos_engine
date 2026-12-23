@@ -64,9 +64,7 @@ def build_runtime(
         reject_prose_transcripts=bool(gatekeeper_cfg.get("reject_prose_transcripts", True)),
         max_delta_bytes=int(gatekeeper_cfg.get("max_delta_bytes", 4096)),
         max_history_deltas=int(board_cfg.get("max_history_deltas", 25)),
-        storage_dir=Path(board_cfg["storage_dir"])
-        if board_cfg.get("persist_snapshots")
-        else None,
+        storage_dir=Path(board_cfg["storage_dir"]) if board_cfg.get("persist_snapshots") else None,
     )
     router_arguments = {
         "confidence_threshold": float(router_cfg.get("confidence_threshold", 0.72)),
