@@ -90,9 +90,7 @@ def test_state_projection_is_bounded_and_reports_omissions(board: Blackboard) ->
 
 def test_state_projection_can_disable_optional_sections(board: Blackboard) -> None:
     board.facts = {"a": 1}
-    payload = json.loads(
-        board.render_state_diff(max_recent_deltas=0, max_items_per_section=0)
-    )
+    payload = json.loads(board.render_state_diff(max_recent_deltas=0, max_items_per_section=0))
     assert payload["facts"] == {}
     assert payload["recent_deltas"] == []
     assert payload["omitted"]["facts"] == 1
