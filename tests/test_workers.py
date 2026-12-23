@@ -188,9 +188,7 @@ async def test_sandbox_returns_structured_simulation_delta(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     process = FakeProcess(
-        stdout=json.dumps(
-            {"key": "area", "value": {"square_m": 12}, "confidence": 0.99}
-        ).encode()
+        stdout=json.dumps({"key": "area", "value": {"square_m": 12}, "confidence": 0.99}).encode()
     )
     captured = install_process(monkeypatch, process)
     result = await SandboxWorker().run("print('not executed by test double')", 5)
