@@ -137,9 +137,14 @@ Cloud escalation is disabled by default. Enable it only after reviewing the prov
 ## Add a route
 
 A deployment can add a route without editing the engine's routing branches.
-A route is a handler and a rule:
+A route is a handler and a rule.
+
+A handler is installed **in code**. The configuration selects among the
+handlers that are installed, and can disable one; it never installs one, and
+it imports nothing.
 
 ```python
+from platos_engine.cli import build_runtime
 from platos_engine.routes import RouteOutcome
 
 
@@ -148,6 +153,9 @@ class MyRoute:
 
     async def run(self, turn, snapshot, decision):
         return RouteOutcome(answer="handled")
+
+
+runtime = build_runtime(config, goal="...", routes={"my-route": MyRoute()})
 ```
 
 ```yaml
@@ -156,13 +164,18 @@ router:
     - action: "my-route"
       when: "prefix"
       prefix: "!go"
-
-routes:
-  my-route:
-    enabled: true
 ```
 
 A rule that matches on the turn text alone is decided before any model call.
+A rule whose route is not installed is skipped and the built-in precedence
+decides the turn, so a configuration may name a route that a deployment has
+not installed; naming one that is not installed is reported as a warning.
+
+The condition directions: `quantitative` matches a quantitative assessment,
+`ambiguity` matches an ambiguity at or above the threshold, `confidence`
+matches a confidence **below** the threshold, `always` matches every turn,
+and `prefix` matches the turn text.
+
 A route does not get a second write path: its proposals are committed by the
 Gatekeeper, like any other proposal.
 

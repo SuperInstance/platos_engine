@@ -135,7 +135,7 @@ itself.
 | --- | --- | --- | --- | --- |
 | **T1** integrity | Fail closed on write | Recency-correct projection; non-assignable mission frame; structure-preserving values; freshness enforced regardless of `expected_seq`; regression tests | Tests assert: `aaa` survives a 2-item projection; mission reassignment raises; dict values survive as JSON; freshness-less proposals are rejected | Complete — merged to `main` as `8c9038c` (PR #1) |
 | **T2** SDK core | Make the engine embeddable | Public `platos_engine.sdk` entry points (build, submit turn, subscribe); documented `Protocol` extension points; explicit plugin registry; `py.typed` | An out-of-tree package supplies a custom worker and completes a turn via only documented public imports, core dependencies unchanged | Complete with one gap — merged as `0888c74` (PR #3). `submit_turn`, `read_state`, `read_diff`, `propose_delta`, `read_turn`, and `dispatch` shipped; **`build` and `subscribe` did not**. A turn is collected by `read_turn(turn_id)` instead of by subscription, and no plugin registry was needed yet, because the route registry (T3) covers the only extension point the frontier has |
-| **T3** route seam | Add routes without editing core | Config-driven route registry; per-route capability protocols; new routes (retrieval, verification, memory) under the existing precedence (`router.py:48`) | A new route needs one protocol plus one YAML block, zero edits to `engine.py` routing branches, and precedence tests | Complete — `feat/t3-route-seam` (PR #4), 156 tests. `inspect` shipped as the first registered route; retrieval, verification, and memory are not yet written |
+| **T3** route seam | Add routes without editing core | Config-driven route registry; per-route capability protocols; new routes (retrieval, verification, memory) under the existing precedence (`router.py:48`) | A new route needs one protocol plus one YAML block, zero edits to `engine.py` routing branches, and precedence tests | Partly complete — merged as `f78656d` (PR #4); six defects found by a third model round fixed in PR #7. `inspect` shipped as the first registered route; retrieval, verification, and memory are not yet written. **The exit criterion was too strong and is corrected below**: a route needs one protocol plus one *code* registration, not one YAML block — configuration selects among installed handlers and cannot install one |
 | **T4** persistence & observability | Make runs reconstructible | Append-only WAL with snapshot compaction; restore on startup; JSONL event log of proposals, commits, rejections; rejection counters | A deterministic test kills a process and rebuilds an identical board from WAL plus snapshot; each rejection is a structured event | Not started |
 | **T5** sibling repositories | Broaden the surface, not the core | `platos-engine-mcp` and `platos-engine-http`, each depending on the core and registering into it | Both install and run against the released core, add no required dependency to it, and leave the core CI matrix unchanged | Both complete — `platos-engine-mcp` (public, CI green on 3.11 and 3.12, 32 tests with no skips, including cross-repo integration against the released core) and `platos-engine-http` (public, 37 tests, an envelope endpoint, five REST routes, a static console, and a polling event stream) |
 | **T6** long horizon | Extend the runtime envelope | Rust port of the state/Gatekeeper core; declarative policy engine; multi-session scheduler with budgets; cost accounting as observations | A Rust implementation reproduces the Python Gatekeeper's accept/reject decisions on a shared conformance corpus, agreeing on every case | Not started |
@@ -259,7 +259,7 @@ between the plan above and the result.
 | T1 | Integrity defects fixed, with regression tests | `8c9038c` (PR #1) |
 | T1.5 | The `applied` flag, an accurate docstring, the provider schema contract | `2af2c4d` (PR #2) |
 | T2 | Typed errors, the wire protocol, the SDK facade, a bounded idempotency cache | `0888c74` (PR #3) |
-| T3 | The route registry, route handlers, and the `inspect` route | `feat/t3-route-seam` (PR #4) |
+| T3 | The route registry, route handlers, and the `inspect` route | `f78656d` (PR #4), then PR #7 |
 | T5 | Two sibling repositories: an MCP server and an HTTP API with a console | `SuperInstance/platos-engine-mcp`, `SuperInstance/platos-engine-http`, both public |
 
 ### The defect only a cross-repository run could find
@@ -278,3 +278,54 @@ the core's tool schema marks `expected_seq` as required.
 The lesson recorded here: a boundary between two repositories is a seam that needs
 its own end-to-end test, or the two sides drift apart in a way neither side can
 detect.
+## 11. Round 3 — the seam under adversarial review
+
+Four models ran against the tree as it stood after T3 and T5, each with a lens the
+earlier rounds did not cover:
+
+| Model | Lens |
+| --- | --- |
+| `minimax/MiniMax-M4` (reasoning effort: max) | Architecture, seams, and the next structural step |
+| `provider-0c280f/deepseek-ai/DeepSeek-V4-Pro` | Formal semantics of persistence; the T4 specification |
+| `provider-0c280f/zai-org/GLM-5.3` | Adversarial review of the route seam, the boundary, and the project's claims |
+| `provider-0c280f/tencent/Hy4` | The agent-facing contract, and what is still missing from it |
+
+### Six defects, each reproduced before it was fixed
+
+| # | Defect | Where | What holds now |
+| --- | --- | --- | --- |
+| 1 | A rule naming a route that no handler was installed for was not skipped, so the turn died with `route_unavailable` | `routes.py` | An empty `requires` means the rule requires its own action, so the rule is skipped and the built-in precedence decides the turn |
+| 2 | The README's own route example produced failing turns: the configuration could not install a handler at all | `cli.py`, `README.md` | A handler is installed in code and passed to `build_runtime`; the configuration selects among installed handlers and warns when it names one that is not installed |
+| 3 | The development router consulted only prefix rules, so every other rule was silently ignored under `--rule-router` | `router.py` | The rule router consults the registry, as the structured one does |
+| 4 | A flat proposal carrying `source` or `agent_id` had those fields dropped rather than refused, so the specification's claim was false for one of the two spellings | `sdk.py` | The reserved fields are carried through to the core's own check, so both spellings are refused with `invalid_request` and nothing commits |
+| 5 | A schema with a free-form object could still be sent as a strict request, which a provider would refuse | `schema.py` | A free-form object is detected, and the schema is sent with `strict=false` |
+| 6 | The branch reporting an unsupported route was excluded from coverage as an exhaustive enum guard, after the action stopped being an enum | `engine.py` | The pragma is gone, and the branch is covered |
+
+Each was reproduced by running the code before the fix and again after it. Two
+models found them independently. Neither the core's suite nor the siblings' suites
+could have found them: the route seam had no test that named an uninstalled route,
+and the MCP sibling's own stub listed `source` and `agent_id` among its schema
+properties, which hid the same class of defect there — the real core's schema does
+not list them, so against the real core the nested proposal's forged provenance was
+dropped silently. That one is fixed in the sibling as well.
+
+### The corrected exit criterion for T3
+
+The recorded criterion said a new route needs one protocol plus one YAML block. It
+needs one protocol plus one **code registration**. Configuration selects among the
+handlers a deployment installed; it cannot install one, and it imports nothing, which
+is the earlier decision about plugin loading held to. The criterion now reads: a new
+route needs one protocol plus one registration in code, one configuration block to
+select it, and no edit to the engine's routing branches.
+
+### What the round recommended next
+
+Two of the four lenses recommended the same next tranche: persistence — an
+append-only log with snapshot compaction, restore on startup, and a JSONL event log
+of proposals, commits, and rejections. The contract lens recommended a `subscribe`
+operation and specified it as a **pull cursor** rather than a push mechanism,
+because the core has no push, and inventing one in the Gatekeeper's publish path
+would touch the most sensitive code in the project. The retrieval-route contract was
+specified at the same time: a model-free route selected by a prefix rule, returning
+verbatim values from the snapshot, never writing, never treating a projection as
+exhaustive.

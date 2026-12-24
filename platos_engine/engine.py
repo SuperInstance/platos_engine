@@ -162,7 +162,7 @@ class Engine:
                 )
                 committed.append(await self.gatekeeper.commit_async(self.board, result.proposal))
                 answer = await self.responder.respond(turn, self.gatekeeper.snapshot(self.board))
-            else:  # pragma: no cover - exhaustive enum guard
+            else:
                 raise EngineError(f"unsupported route {decision.action}")
             return TurnResult(
                 turn_id=turn_id,

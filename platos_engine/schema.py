@@ -79,6 +79,14 @@ def prepare_schema(
 def _scan(node: Any, problems: list[str], path: str) -> None:
     if not isinstance(node, dict):
         return
+    # A free-form object (a schema-valued additionalProperties) has no
+    # enumerable properties, so it cannot be expressed in the strict subset.
+    # It is detected here rather than in the properties branch, because such
+    # a node has no properties to branch on.
+    if isinstance(node.get("additionalProperties"), dict):
+        problems.append(
+            f"{path}: free-form object properties cannot be expressed in the strict subset"
+        )
     properties = node.get("properties")
     if isinstance(properties, dict):
         if node.get("additionalProperties", True) is not False:

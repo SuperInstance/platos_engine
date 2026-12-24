@@ -420,10 +420,25 @@ def _proposal_from(payload: dict[str, Any]) -> dict[str, Any]:
     nested = payload.get("proposal")
     if isinstance(nested, dict):
         return dict(nested)
+    # The flat spelling is filtered to the known proposal fields, so a
+    # forged source or agent id would be dropped rather than refused. The
+    # reserved fields are carried through instead, so the core refuses them
+    # exactly as it refuses them in the nested spelling: a caller that
+    # supplies provenance gets the same answer either way.
     return {
         key: value
         for key, value in payload.items()
-        if key in ("op", "key", "value", "confidence", "evidence_ref", "expected_seq")
+        if key
+        in (
+            "op",
+            "key",
+            "value",
+            "confidence",
+            "evidence_ref",
+            "expected_seq",
+            "source",
+            "agent_id",
+        )
     }
 
 

@@ -65,6 +65,16 @@ class RouteRule(BaseModel):
     The requires field names the handlers a rule needs. A rule whose handler
     is not registered is skipped, and the next rule is tried, so a
     configuration can name a route that an application has not installed.
+
+    An empty requires field means the rule requires its own action, so a
+    rule that names a route nobody installed is skipped rather than sending
+    the turn to a handler that does not exist.
+
+    The direction of each condition: "quantitative" matches a quantitative
+    assessment, "ambiguity" matches an ambiguity at or above the threshold,
+    "confidence" matches a confidence below the threshold, "always" matches
+    every turn, and "prefix" matches the turn text. A confidence rule
+    therefore selects the turns the router is *least* sure about.
     """
 
     model_config = ConfigDict(frozen=True, extra="forbid")
@@ -95,6 +105,14 @@ class RouteRegistry:
         """Return the handler registered under a name."""
         return self.handlers.get(name)
 
+    @staticmethod
+    def _required(rule: RouteRule) -> tuple[str, ...]:
+        """Return the handlers a rule needs.
+
+        An empty requires field means the rule requires its own action.
+        """
+        return rule.requires or (rule.action,)
+
     def precheck(self, turn: str, *, base_seq: int) -> RoutingDecision | None:
         """Return a decision for a rule that matches on the turn text alone.
 
@@ -107,7 +125,7 @@ class RouteRegistry:
                 continue
             if not rule.prefix or not turn.startswith(rule.prefix):
                 continue
-            if rule.requires and not all(name in self.handlers for name in rule.requires):
+            if not all(name in self.handlers for name in self._required(rule)):
                 continue
             return RoutingDecision(
                 action=rule.action,
@@ -134,7 +152,7 @@ class RouteRegistry:
         for rule in self.rules:
             if not self._matches(rule, assessment, confidence_threshold, ambiguity_threshold, turn):
                 continue
-            if rule.requires and not all(name in self.handlers for name in rule.requires):
+            if not all(name in self.handlers for name in self._required(rule)):
                 continue
             return RoutingDecision(
                 action=rule.action,
