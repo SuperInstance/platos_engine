@@ -15,6 +15,7 @@ from platos_engine.gatekeeper import Gatekeeper
 from platos_engine.inference import OpenAICompatibleClient
 from platos_engine.prompts import PromptFactory
 from platos_engine.router import RouterAssessment, RuleRouter, StructuredRouter
+from platos_engine.routes import InspectHandler, RouteRegistry, build_registry
 from platos_engine.schema import prepare_schema
 from platos_engine.state import Blackboard, MissionFrame
 from platos_engine.workers.cloud import CloudWorker
@@ -76,10 +77,11 @@ def build_runtime(
         "ambiguity_threshold": float(router_cfg.get("ambiguity_threshold", 0.65)),
         "require_sim_for_quantitative": bool(router_cfg.get("require_sim_for_quantitative", True)),
     }
+    registry = _build_route_registry(cfg)
     router = (
-        RuleRouter(**router_arguments)
+        RuleRouter(**router_arguments, routes=registry)
         if rule_router
-        else StructuredRouter(local_client, prompts=prompts, **router_arguments)
+        else StructuredRouter(local_client, prompts=prompts, **router_arguments, routes=registry)
     )
     cloud_client = None
     cloud = None
@@ -130,8 +132,30 @@ def build_runtime(
         sandbox=sandbox,
         emit_filler_on_async=bool(cloud_cfg.get("emit_filler_on_async", True)),
         on_result=on_result,
+        routes=registry,
     )
     return Runtime(engine=engine, local_client=local_client, cloud_client=cloud_client)
+
+
+def _build_route_registry(cfg: dict[str, Any]) -> RouteRegistry | None:
+    """Build the route registry from configuration.
+
+    Rules are consulted before the built-in precedence. A rule whose route
+    is not registered is skipped, so a configuration may name a route that an
+    application has not installed.
+    """
+    router_cfg = cfg.get("router", {}) or {}
+    routes_cfg = cfg.get("routes", {}) or {}
+    handlers: dict[str, Any] = {}
+    for name, handler_cfg in routes_cfg.items():
+        if not isinstance(handler_cfg, dict) or not handler_cfg.get("enabled", False):
+            continue
+        if name == "inspect":
+            handlers[name] = InspectHandler()
+    rules = router_cfg.get("rules", []) or []
+    if not rules and not handlers:
+        return None
+    return build_registry(rules, handlers)
 
 
 def _print_result(result: TurnResult) -> None:
@@ -176,7 +200,7 @@ async def _run(args: argparse.Namespace) -> int:
     try:
         if args.once:
             handle = await runtime.engine.start_turn(args.once)
-            print(f"route={handle.decision.action.value} rule={handle.decision.rule}")
+            print(f"route={handle.decision.action} rule={handle.decision.rule}")
             if handle.filler_phrase:
                 print(f"platos> {handle.filler_phrase}")
             result = await handle.task
@@ -193,7 +217,7 @@ async def _run(args: argparse.Namespace) -> int:
             if not turn.strip():
                 continue
             handle = await runtime.engine.start_turn(turn)
-            print(f"route={handle.decision.action.value} rule={handle.decision.rule}")
+            print(f"route={handle.decision.action} rule={handle.decision.rule}")
             if handle.filler_phrase:
                 print(f"platos> {handle.filler_phrase}")
         return 0

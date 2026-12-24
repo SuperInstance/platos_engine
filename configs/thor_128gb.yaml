@@ -45,6 +45,19 @@ router:
   confidence_threshold: 0.72       # Below this -> phone-a-friend.
   ambiguity_threshold: 0.65        # At or above this -> fan-out.
   require_sim_for_quantitative: true
+  # Rules consulted before the built-in precedence. A rule whose route is not
+  # registered is skipped, and the built-in precedence is unchanged.
+  rules:
+    - action: "inspect"
+      when: "prefix"               # Matched on the turn text, before any model call.
+      prefix: "!state"
+      requires: ["inspect"]
+
+# Routes an application registered. Each route needs a handler; the built-in
+# "inspect" route reports the bounded state without contacting a model.
+routes:
+  inspect:
+    enabled: true
 
 cloud_escalation:
   # Disabled by default. Enabling can incur provider cost and sends prompt context

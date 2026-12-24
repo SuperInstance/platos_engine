@@ -5,7 +5,7 @@ from __future__ import annotations
 import asyncio
 from collections.abc import Callable
 from dataclasses import dataclass
-from typing import Protocol
+from typing import TYPE_CHECKING, Protocol
 from uuid import uuid4
 
 from platos_engine.errors import EngineError, TurnError, classify_error, worker_error
@@ -15,6 +15,9 @@ from platos_engine.state import Blackboard, Delta
 from platos_engine.workers.cloud import CloudWorker
 from platos_engine.workers.fanout import FanoutWorker
 from platos_engine.workers.sandbox import SandboxWorker
+
+if TYPE_CHECKING:
+    from platos_engine.routes import RouteRegistry
 
 
 @dataclass(frozen=True)
@@ -53,6 +56,7 @@ class Engine:
         sandbox: SandboxWorker | None = None,
         emit_filler_on_async: bool = True,
         on_result: Callable[[TurnResult], None] | None = None,
+        routes: RouteRegistry | None = None,
     ) -> None:
         self.board = board
         self.gatekeeper = gatekeeper
@@ -63,6 +67,7 @@ class Engine:
         self.sandbox = sandbox
         self.emit_filler_on_async = emit_filler_on_async
         self.on_result = on_result
+        self.routes = routes
         self._pending: set[asyncio.Task[TurnResult]] = set()
 
     async def start_turn(self, turn: str) -> TurnHandle:
@@ -103,6 +108,28 @@ class Engine:
         committed: list[Delta] = []
         errors: list[TurnError] = []
         try:
+            handler = None
+            if self.routes is not None:
+                handler = self.routes.handler(str(decision.action))
+            if handler is not None:
+                outcome = await handler.run(turn, snapshot, decision)
+                errors.extend(outcome.errors)
+                if outcome.proposals:
+                    committed.extend(
+                        await self.gatekeeper.commit_many_async(self.board, outcome.proposals)
+                    )
+                answer = outcome.answer
+                if answer is None and not outcome.errors:
+                    answer = await self.responder.respond(
+                        turn, self.gatekeeper.snapshot(self.board)
+                    )
+                return TurnResult(
+                    turn_id=turn_id,
+                    decision=decision,
+                    answer=answer,
+                    committed=tuple(committed),
+                    errors=tuple(errors),
+                )
             if decision.action == RouteAction.LOCAL:
                 answer = await self.responder.respond(turn, snapshot)
             elif decision.action == RouteAction.PHONE_A_FRIEND:
@@ -127,7 +154,7 @@ class Engine:
             elif decision.action == RouteAction.SIMULATE:
                 if self.sandbox is None:
                     raise EngineError("simulation is not configured")
-                if decision.assessment.simulation_script is None:
+                if decision.assessment is None or decision.assessment.simulation_script is None:
                     raise EngineError("simulation route did not provide a script")
                 result = await self.sandbox.run(
                     decision.assessment.simulation_script,

@@ -110,7 +110,7 @@ class PlatoSDK:
         response = SubmitTurnResponse(
             turn_id=handle.turn_id,
             status="running",
-            action=handle.decision.action.value,
+            action=handle.decision.action,
             rule=handle.decision.rule,
             base_seq=handle.decision.base_seq,
             filler_phrase=handle.filler_phrase,
