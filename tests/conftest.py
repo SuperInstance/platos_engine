@@ -22,7 +22,7 @@ def make_proposal():
         key: str = "observation",
         value: object = "ready",
         *,
-        expected_seq: int | None = None,
+        expected_seq: int | None = 0,
         op: str = "set_fact",
     ) -> DeltaProposal:
         return DeltaProposal(

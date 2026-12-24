@@ -28,6 +28,13 @@ gatekeeper:
   enforce_goal_immutability: true
   reject_prose_transcripts: true
   max_delta_bytes: 4096
+  # Fail closed: a proposal must declare the board sequence it read, so a stale
+  # worker cannot commit over a newer turn. Set false only for deliberately
+  # unconditional writes.
+  require_expected_seq: true
+  # How one batch resolves two proposals targeting the same section and key:
+  # "last_write_wins" (default), "first_write_wins", or "reject".
+  conflict_policy: "last_write_wins"
 
 # Deterministic precedence: simulate -> fan-out -> phone-a-friend -> local.
 router:

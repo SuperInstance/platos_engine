@@ -65,6 +65,8 @@ def build_runtime(
         max_delta_bytes=int(gatekeeper_cfg.get("max_delta_bytes", 4096)),
         max_history_deltas=int(board_cfg.get("max_history_deltas", 25)),
         storage_dir=Path(board_cfg["storage_dir"]) if board_cfg.get("persist_snapshots") else None,
+        require_expected_seq=bool(gatekeeper_cfg.get("require_expected_seq", True)),
+        conflict_policy=gatekeeper_cfg.get("conflict_policy", "last_write_wins"),
     )
     router_arguments = {
         "confidence_threshold": float(router_cfg.get("confidence_threshold", 0.72)),
