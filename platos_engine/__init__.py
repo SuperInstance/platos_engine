@@ -10,6 +10,7 @@ from platos_engine.protocol import (
     Retryability,
     WireError,
 )
+from platos_engine.recall import RecallHandler
 from platos_engine.router import (
     RouteAction,
     Router,
@@ -35,6 +36,7 @@ __all__ = [
     "GatekeeperError",
     "MissionFrame",
     "PlatoSDK",
+    "RecallHandler",
     "Retryability",
     "RouteAction",
     "Router",
