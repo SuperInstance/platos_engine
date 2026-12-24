@@ -227,6 +227,7 @@ it.
 | --- | --- |
 | [`SuperInstance/platos_engine`](https://github.com/SuperInstance/platos_engine) | The core: mission state, the Gatekeeper, routing, the workers, and the agent boundary |
 | [`SuperInstance/platos-engine-mcp`](https://github.com/SuperInstance/platos-engine-mcp) | An MCP server. It publishes the core's tool specifications verbatim and routes every call through the SDK |
+| [`SuperInstance/platos-engine-http`](https://github.com/SuperInstance/platos-engine-http) | An HTTP API and a static console. One envelope endpoint plus five REST routes, all through the core's `dispatch` |
 
 The rule that decides where a variant goes:
 
