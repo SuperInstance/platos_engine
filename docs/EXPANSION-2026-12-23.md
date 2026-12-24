@@ -1,7 +1,7 @@
 # Expansion design record — 2026-12-23
 
 **Branch:** `feat/t1-integrity` · **Tree reviewed:** `c2d1dfb748e785602ab358c8cabfd8500eda3627`
-**Status record updated:** 2026-12-24, after T1–T3 and the MCP sibling landed. See §10.
+**Status record updated:** 2026-12-24, after T1–T4 and both siblings landed. See §10.
 
 Durable record of a multi-model design effort and the entry point for agents arriving later.
 Self-contained; no conversation history needed. All `file:line` citations refer to the
@@ -85,7 +85,7 @@ intentional.
 *Fix.* Values now survive the commit path unstringified; unrepresentable values fail
 loudly.
 
-### 2.5 Structured output was incompatible with the advertised default provider
+### 2.4 Structured output was incompatible with the advertised default provider
 
 *Found in round 2, by the adversarial reviewer.*
 
@@ -111,7 +111,7 @@ because a free-form JSON value cannot be expressed in the strict subset at all.
 *Evidence boundary.* The rules are structural and covered by tests. They have
 **not** been validated against a live provider endpoint.
 
-### 2.4 Fail-open freshness hole
+### 2.5 Fail-open freshness hole
 
 `commit_many` skipped the stale-write check whenever `expected_seq` was `None`
 (`gatekeeper.py:137`), so freshness was enforced by worker convention rather than the write
@@ -136,8 +136,8 @@ itself.
 | **T1** integrity | Fail closed on write | Recency-correct projection; non-assignable mission frame; structure-preserving values; freshness enforced regardless of `expected_seq`; regression tests | Tests assert: `aaa` survives a 2-item projection; mission reassignment raises; dict values survive as JSON; freshness-less proposals are rejected | Complete — merged to `main` as `8c9038c` (PR #1) |
 | **T2** SDK core | Make the engine embeddable | Public `platos_engine.sdk` entry points (build, submit turn, subscribe); documented `Protocol` extension points; explicit plugin registry; `py.typed` | An out-of-tree package supplies a custom worker and completes a turn via only documented public imports, core dependencies unchanged | Complete with one gap — merged as `0888c74` (PR #3). `submit_turn`, `read_state`, `read_diff`, `propose_delta`, `read_turn`, and `dispatch` shipped; **`subscribe` shipped later, as PR #9**, and **`build` did not**. A turn is collected by `read_turn(turn_id)`, and no plugin registry was needed yet, because the route registry (T3) covers the only extension point the frontier has |
 | **T3** route seam | Add routes without editing core | Config-driven route registry; per-route capability protocols; new routes (retrieval, verification, memory) under the existing precedence (`router.py:48`) | A new route needs one protocol plus one YAML block, zero edits to `engine.py` routing branches, and precedence tests | Partly complete — merged as `f78656d` (PR #4); six defects found by a third model round fixed in PR #7; the `recall` route shipped in PR #8. `inspect` and `recall` are written; verification and memory routes are not. **The exit criterion was too strong and is corrected below**: a route needs one protocol plus one *code* registration, not one YAML block — configuration selects among installed handlers and cannot install one |
-| **T4** persistence & observability | Make runs reconstructible | Append-only WAL with snapshot compaction; restore on startup; JSONL event log of proposals, commits, rejections; rejection counters | A deterministic test kills a process and rebuilds an identical board from WAL plus snapshot; each rejection is a structured event | Not started — designed in [PERSISTENCE-DESIGN.md](PERSISTENCE-DESIGN.md), which records what is persisted today, what a crash loses, the log format, the compaction order, the restore rules, and the exit criterion. Nothing in it has been built |
-| **T5** sibling repositories | Broaden the surface, not the core | `platos-engine-mcp` and `platos-engine-http`, each depending on the core and registering into it | Both install and run against the released core, add no required dependency to it, and leave the core CI matrix unchanged | Both complete — `platos-engine-mcp` (public, CI green on 3.11 and 3.12, 32 tests with no skips, including cross-repo integration against the released core) and `platos-engine-http` (public, 37 tests, an envelope endpoint, five REST routes, a static console, and a polling event stream) |
+| **T4** persistence & observability | Make runs reconstructible | Append-only WAL with snapshot compaction; restore on startup; JSONL event log of proposals, commits, rejections; rejection counters | A deterministic test kills a process and rebuilds an identical board from WAL plus snapshot; each rejection is a structured event | Complete — merged to `main` as `6277d81` (PR #11). A write-ahead log carries the committed values, a separate never-truncated event log carries metadata only, snapshots are periodic (`snapshot_every_commits`, default 10), and `restore_board` rebuilds the board at startup. The commit point is the log's `fsync`, before the publish. The exit criterion is met by a subprocess that `os._exit`s at three seams; **the design could not be implemented as written, and the four deviations are recorded in [PERSISTENCE-DESIGN.md](PERSISTENCE-DESIGN.md) §4** |
+| **T5** sibling repositories | Broaden the surface, not the core | `platos-engine-mcp` and `platos-engine-http`, each depending on the core and registering into it | Both install and run against the released core, add no required dependency to it, and leave the core CI matrix unchanged | Both complete — `platos-engine-mcp` (public, CI green on 3.11 and 3.12, 33 tests with no skips, including cross-repo integration against the released core) and `platos-engine-http` (public, 44 tests, an envelope endpoint, five REST routes, a static console, and a polling event stream). Both were re-verified against the merged T4 core (`6277d81`) with no failures |
 | **T6** long horizon | Extend the runtime envelope | Rust port of the state/Gatekeeper core; declarative policy engine; multi-session scheduler with budgets; cost accounting as observations | A Rust implementation reproduces the Python Gatekeeper's accept/reject decisions on a shared conformance corpus, agreeing on every case | Not started |
 
 ## 5. Repository split rule
@@ -215,7 +215,7 @@ plan and the T1 implementation itself, and three of its findings were acted on:
    dictionaries remain mutable in place and pydantic's `model_copy(update=...)`
    bypasses field validation. The docstring now says what is actually true.
 3. *The structured-output schema was incompatible with the default provider.*
-   This became defect 2.5 above.
+   This became defect 2.4 above.
 
 It also disputed two things the first round accepted: that a rules-as-data
 route registry is worth a tranche (precedence-as-code *is* the invariant), and
@@ -262,6 +262,7 @@ between the plan above and the result.
 | T3 | The route registry, route handlers, and the `inspect` route | `f78656d` (PR #4), then PR #7 |
 | T3 | The `recall` route: a model-free retrieval over the board | PR #8 |
 | T2 | The `subscribe` operation, as a bounded polling cursor | PR #9 |
+| T4 | A write-ahead log, a metadata-only event log, periodic snapshots, and a restore that refuses rather than guesses | `6277d81` (PR #11) |
 | T5 | Two sibling repositories: an MCP server and an HTTP API with a console | `SuperInstance/platos-engine-mcp`, `SuperInstance/platos-engine-http`, both public |
 
 ### The defect only a cross-repository run could find
@@ -331,3 +332,18 @@ would touch the most sensitive code in the project. The retrieval-route contract
 specified at the same time: a model-free route selected by a prefix rule, returning
 verbatim values from the snapshot, never writing, never treating a projection as
 exhaustive.
+
+### The persistence tranche, as built
+
+Persistence was the next tranche, and it shipped as PR #11 (`6277d81`). The design
+record it was built from could not be implemented as written, in four places: the
+log now carries the committed values and a metadata-only event log was added
+beside it, the record is one line per batch rather than per proposal, the
+snapshot is periodic rather than per commit, and the mission frame is persisted
+before the first commit. The four deviations and their reasons are in
+`PERSISTENCE-DESIGN.md` §4.
+
+The exit criterion is met by a real crash, not a simulated one: a subprocess
+calls `os._exit` at one of three seams — before the log write, after it, and
+after the snapshot — and the parent asserts what survived. The test discriminates:
+moving the log write after the publish makes the crash-safety tests fail.
