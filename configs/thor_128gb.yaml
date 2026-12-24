@@ -63,6 +63,10 @@ router:
       when: "prefix"               # Also matched on the turn text, so it is model-free.
       prefix: "verify "
       requires: ["verify"]
+    - action: "memory"
+      when: "prefix"               # Matched on the turn text, so it is model-free.
+      prefix: "remember "
+      requires: ["memory"]
 
 # Routes an application registered. Each route needs a handler; the built-in
 # "inspect", "recall", and "verify" routes contact no model.
@@ -71,6 +75,10 @@ routes:
     enabled: true
   verify:
     enabled: true
+  memory:
+    enabled: true
+    readback: true          # "remember <key>" reads the stored note back.
+    json_values: true       # "remember <key> := <json>" stores a JSON value.
 
 cloud_escalation:
   # Disabled by default. Enabling can incur provider cost and sends prompt context

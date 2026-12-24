@@ -1,7 +1,7 @@
 # Expansion design record — 2026-12-23
 
 **Branch:** `feat/t1-integrity` · **Tree reviewed:** `c2d1dfb748e785602ab358c8cabfd8500eda3627`
-**Status record updated:** 2026-12-24, after T1–T4 and both siblings landed. See §10.
+**Status record updated:** 2026-12-24, after T1–T4, both siblings, and the two routes T3 still owed. See §10.
 
 Durable record of a multi-model design effort and the entry point for agents arriving later.
 Self-contained; no conversation history needed. All `file:line` citations refer to the
@@ -135,7 +135,7 @@ itself.
 | --- | --- | --- | --- | --- |
 | **T1** integrity | Fail closed on write | Recency-correct projection; non-assignable mission frame; structure-preserving values; freshness enforced regardless of `expected_seq`; regression tests | Tests assert: `aaa` survives a 2-item projection; mission reassignment raises; dict values survive as JSON; freshness-less proposals are rejected | Complete — merged to `main` as `8c9038c` (PR #1) |
 | **T2** SDK core | Make the engine embeddable | Public `platos_engine.sdk` entry points (build, submit turn, subscribe); documented `Protocol` extension points; explicit plugin registry; `py.typed` | An out-of-tree package supplies a custom worker and completes a turn via only documented public imports, core dependencies unchanged | Complete with one gap — merged as `0888c74` (PR #3). `submit_turn`, `read_state`, `read_diff`, `propose_delta`, `read_turn`, and `dispatch` shipped; **`subscribe` shipped later, as PR #9**, and **`build` did not**. A turn is collected by `read_turn(turn_id)`, and no plugin registry was needed yet, because the route registry (T3) covers the only extension point the frontier has |
-| **T3** route seam | Add routes without editing core | Config-driven route registry; per-route capability protocols; new routes (retrieval, verification, memory) under the existing precedence (`router.py:48`) | A new route needs one protocol plus one YAML block, zero edits to `engine.py` routing branches, and precedence tests | Partly complete — merged as `f78656d` (PR #4); six defects found by a third model round fixed in PR #7; the `recall` route shipped in PR #8. `inspect` and `recall` are written; verification and memory routes are not. **The exit criterion was too strong and is corrected below**: a route needs one protocol plus one *code* registration, not one YAML block — configuration selects among installed handlers and cannot install one |
+| **T3** route seam | Add routes without editing core | Config-driven route registry; per-route capability protocols; new routes (retrieval, verification, memory) under the existing precedence (`router.py:48`) | A new route needs one protocol plus one *code* registration, one configuration block to select it, and no edit to the engine's routing branches | Complete — merged as `f78656d` (PR #4); six defects found by a third model round fixed in PR #7; `recall` shipped in PR #8; the seam's own guarantees shipped in PR #13; `verify` in PR #14; `memory` in PR #15. `inspect`, `recall`, `verify`, and `memory` are written. **The exit criterion was corrected below**, and one honest amendment goes with it: the *seam's dispatch block* changed once, when the writing route needed a way to report the outcome of its own commit. The built-in precedence and the routing branches were not touched, and a new route still needs no edit to them |
 | **T4** persistence & observability | Make runs reconstructible | Append-only WAL with snapshot compaction; restore on startup; JSONL event log of proposals, commits, rejections; rejection counters | A deterministic test kills a process and rebuilds an identical board from WAL plus snapshot; each rejection is a structured event | Complete — merged to `main` as `6277d81` (PR #11). A write-ahead log carries the committed values, a separate never-truncated event log carries metadata only, snapshots are periodic (`snapshot_every_commits`, default 10), and `restore_board` rebuilds the board at startup. The commit point is the log's `fsync`, before the publish. The exit criterion is met by a subprocess that `os._exit`s at three seams; **the design could not be implemented as written, and the four deviations are recorded in [PERSISTENCE-DESIGN.md](PERSISTENCE-DESIGN.md) §4** |
 | **T5** sibling repositories | Broaden the surface, not the core | `platos-engine-mcp` and `platos-engine-http`, each depending on the core and registering into it | Both install and run against the released core, add no required dependency to it, and leave the core CI matrix unchanged | Both complete — `platos-engine-mcp` (public, CI green on 3.11 and 3.12, 33 tests with no skips, including cross-repo integration against the released core) and `platos-engine-http` (public, 44 tests, an envelope endpoint, five REST routes, a static console, and a polling event stream). Both were re-verified against the merged T4 core (`6277d81`) with no failures |
 | **T6** long horizon | Extend the runtime envelope | Rust port of the state/Gatekeeper core; declarative policy engine; multi-session scheduler with budgets; cost accounting as observations | A Rust implementation reproduces the Python Gatekeeper's accept/reject decisions on a shared conformance corpus, agreeing on every case | Not started |
@@ -263,6 +263,10 @@ between the plan above and the result.
 | T3 | The `recall` route: a model-free retrieval over the board | PR #8 |
 | T2 | The `subscribe` operation, as a bounded polling cursor | PR #9 |
 | T4 | A write-ahead log, a metadata-only event log, periodic snapshots, and a restore that refuses rather than guesses | `6277d81` (PR #11) |
+| T4 | A write-ahead log, a metadata-only event log, periodic snapshots, and a restore that refuses rather than guesses | `6277d81` (PR #11) |
+| T3 | The seam's own guarantees: the rule's prefix, freshness, provenance, a bounded batch, and an outcome a writing route can report | PR #13 |
+| T3 | The `verify` route: one key, one expectation, no model | PR #14 |
+| T3 | The `memory` route: the first route that writes, and the crash safety of a route-written note | PR #15 |
 | T5 | Two sibling repositories: an MCP server and an HTTP API with a console | `SuperInstance/platos-engine-mcp`, `SuperInstance/platos-engine-http`, both public |
 
 ### The defect only a cross-repository run could find
@@ -332,6 +336,33 @@ would touch the most sensitive code in the project. The retrieval-route contract
 specified at the same time: a model-free route selected by a prefix rule, returning
 verbatim values from the snapshot, never writing, never treating a projection as
 exhaustive.
+
+### Round 4 — the writing route
+
+A fourth round ran three models over the seam with one question: what does
+a route that *writes* need? The seam had only ever run read-only routes, so
+the question had never been asked, and asking it found three things.
+
+The prefix belonged to the rule, not to the handler. `RecallHandler` stripped
+a prefix it was given by hand while the rule that selected it carried its
+own, and the runtime installed it with no arguments at all — so a
+configuration that renamed the rule's prefix made the route parse the wrong
+text, and nothing said so. The rule is now the single source of truth.
+
+The seam needed guarantees of its own. The Gatekeeper checks the values a
+route proposes, but three things belong to the seam: a route writes against
+the sequence it read, it writes only as itself, and one route turn is
+bounded. Without them, a route could write as a peer.
+
+A writing route could not tell the truth. A handler returns its answer
+before the engine commits its proposals, so a handler that writes could not
+know whether its write landed, and predicting the sequence would be a guess.
+A handler may now report the outcome of its own write after the commit.
+
+Two designs were considered and rejected with reasons. The op vocabulary was
+not extended: it is persisted in the log and the snapshots, so a new op
+would make a board written by this core unreadable by an older one. The
+`DeltaSource` vocabulary was not extended, for the same reason.
 
 ### The persistence tranche, as built
 

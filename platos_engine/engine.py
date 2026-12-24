@@ -135,6 +135,7 @@ class Engine:
                     reported = await reporter(
                         turn,
                         self.gatekeeper.snapshot(self.board),
+                        decision,
                         route_committed,
                         tuple(errors) + ((refusal,) if refusal is not None else ()),
                     )

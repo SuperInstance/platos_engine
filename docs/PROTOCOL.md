@@ -58,9 +58,11 @@ A response envelope carries `kind: "response"`, `payload` = the operation's resp
 
 A registered route answers with a JSON document inside `answer`: the
 `verify` route answers with a verdict, the reason when it has one, the
-value it observed, and what it did not check. A route that writes reports
-the outcome of its own write there, and a refusal travels in the turn's
-`errors` with its reason in `details`.
+value it observed, and what it did not check. The `memory` route answers
+with the status of the note — `recorded`, `refused`, or `read` — the
+sequence it committed, and the reason when it was refused. A refusal
+travels in the turn's `errors` with its reason in `details`, and the
+committed deltas travel in the turn's `committed`.
 
 Request payload `{"text": string}` (`sdk.py:359`); `idempotency_key` may also sit in the payload (`sdk.py:361`). Response (`protocol.py:76-86`): `turn_id`, `status` (always `"running"` at submission), `action` (`local` | `phone-a-friend` | `fan-out` | `simulate`, or the name of a route the deployment registered), `rule` (the threshold rule that fired), `base_seq`, `filler_phrase` (nullable; present on cloud routes once routing has happened, `engine.py:77-82`).
 

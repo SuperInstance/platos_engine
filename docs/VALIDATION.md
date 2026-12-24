@@ -66,6 +66,31 @@ reach is the proof that it contacts none. The `recall` route returned a JSON
 answer with its sequence, its matches, its omission counts, and a truncation
 flag, and the board sequence was unchanged afterwards.
 
+**The routes, with no model running.** The `inspect`, `recall`, `verify`,
+and `memory` routes were driven through the real runtime built from
+`configs/thor_128gb.yaml`, with prefix rules and no local model in reach.
+Each turn routed to its handler, carried no assessment — a rule decided on
+the turn text alone needs none — and returned an answer, which is the proof
+that the route contacted no model. The `verify` route answered with a
+verdict, the value it observed, and the sections it did not search. The
+`memory` route's write went through the Gatekeeper: the note landed in the
+notes section, the turn's answer reported the sequence it committed, and the
+board sequence advanced by one.
+
+**A route-written note, through a real crash.** The crash harness runs a
+real turn through the memory route and dies at a chosen seam with
+`os._exit`, so what is on disk is whatever the filesystem was given. A crash
+before the log's `fsync` leaves the note undone; a crash after it leaves a
+durable record and the restore rebuilds the board with the note, even though
+no caller ever saw an answer. A crash between the log and the event log
+leaves the note durable and a hole in the audit trail, and the restore
+reports the hole.
+
+Two mutations were run to prove the crash tests discriminate rather than
+merely pass. Removing the write-ahead log's append made five of the crash
+tests fail, and removing the audit-gap report made three of them fail. Both
+mutations were reverted.
+
 **The HTTP sibling, over a real socket, against the real core.** The server
 was started against the core's own configuration and driven with ordinary
 HTTP requests: a fresh proposal committed with the core-assigned provenance

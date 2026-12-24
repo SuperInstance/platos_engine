@@ -186,19 +186,30 @@ routes:
   memory:
     enabled: true
     readback: true          # "remember <key>" reads the stored note
-    max_value_bytes: 4096   # the bound the route applies before proposing
+    json_values: true       # "remember <key> := <json>" stores a JSON value
 ```
 
 The prefix is the rule's, as with every route. The route is disable-able, and
 a disabled route is not reported as missing.
+
+There is no size limit on the route's own account, deliberately. The
+Gatekeeper bounds a value, and it audits the refusal, so a second bound in
+the route would duplicate an authority and take the audit with it.
+
+The route's answer carries the status of the note: `recorded`, `refused`, or
+`read`. It is produced after the commit, because a route that writes cannot
+know the outcome when it answers.
 
 ### 4.4 Its refusals
 
 Two kinds, and they are reported differently.
 
 A refusal the route can see by itself — a malformed key, an empty value, a
-value that is asked for as JSON and is not JSON — is reported in the answer,
-with a reason, and nothing is proposed.
+value that is asked for as JSON and is not JSON, a value with no separator —
+is reported in the answer, with a reason, and nothing is proposed. It also
+travels as a turn error, so a caller that only reads the errors is not
+misled. Such a refusal records no event: the Gatekeeper never saw a
+proposal, and only the Gatekeeper writes the audit trail.
 
 A refusal the Gatekeeper makes — a reserved key, a value too large, a
 transcript-shaped value, a stale sequence — is the Gatekeeper's refusal. It

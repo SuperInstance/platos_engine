@@ -171,11 +171,13 @@ A rule whose route is not installed is skipped and the built-in precedence
 decides the turn, so a configuration may name a route that a deployment has
 not installed; naming one that is not installed is reported as a warning.
 
-Three routes ship with the core, and each is selected by configuration:
+Four routes ship with the core, and each is selected by configuration:
 `inspect` reports the bounded state projection, `recall` answers a question
-about the board — "recall latency" — and `verify` compares one key with an
-expectation the turn supplied — "verify latency_budget = 250". The last two
-are **model-free**: they contact no model, so they cost nothing to run.
+about the board — "recall latency" — `verify` compares one key with an
+expectation the turn supplied — "verify latency_budget = 250" — and
+`memory` records a durable note — "remember thor.power_budget = 65W
+sustained". The first three are **model-free**: they contact no model, so
+they cost nothing to run.
 
 A recall never writes, never invents, and never claims to be exhaustive: its
 answer carries the sequence it was true at, the omission counts, and a
@@ -190,6 +192,10 @@ routes:
     enabled: true
   verify:
     enabled: true
+  memory:
+    enabled: true
+    readback: true          # "remember <key>" reads the stored note
+    json_values: true       # "remember <key> := <json>" stores JSON
 ```
 
 The condition directions: `quantitative` matches a quantitative assessment,
@@ -198,7 +204,11 @@ matches a confidence **below** the threshold, `always` matches every turn,
 and `prefix` matches the turn text.
 
 A route does not get a second write path: its proposals are committed by the
-Gatekeeper, like any other proposal.
+Gatekeeper, like any other proposal. The seam adds three guarantees of its
+own — a route writes against the sequence it read, it writes only as itself,
+and one route turn is bounded — and a route may report the outcome of its
+own write after the commit, because it cannot know the outcome when it
+answers.
 
 ## Use it from another agent
 

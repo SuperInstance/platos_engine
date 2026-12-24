@@ -389,6 +389,18 @@ class Gatekeeper:
             # the changes, and the snapshot holds the frame.
             write_snapshot(board, self.storage_dir)
             self._snapshot_written = True
+        self._append_batch(committed)
+        self._append_commit_events(committed)
+        self._commits_since_snapshot += 1
+        if self._commits_since_snapshot >= self.snapshot_every_commits:
+            self._compact(candidate)
+
+    def _append_batch(self, committed: list[Delta]) -> None:
+        """Append the batch to the log and make it durable.
+
+        This is the commit point. The batch is one line, so a crash during
+        the write leaves a partial line and never half a batch.
+        """
         batch = {
             "type": "batch",
             "seq_from": committed[0].seq,
@@ -397,6 +409,16 @@ class Gatekeeper:
             "deltas": [delta.model_dump(mode="json") for delta in committed],
         }
         self._wal.append(batch)
+
+    def _append_commit_events(self, committed: list[Delta]) -> None:
+        """Record the commit in the event log.
+
+        The event log is written after the log, so a crash between the two
+        leaves a durable commit that the audit trail does not record. The
+        board can still be rebuilt from the log; the audit cannot be
+        repaired, so the restore reports the gap rather than leaving an
+        audit trail that looks complete and is not.
+        """
         for delta in committed:
             self._events.append(
                 {
@@ -410,9 +432,6 @@ class Gatekeeper:
                     "ts": timestamp(),
                 }
             )
-        self._commits_since_snapshot += 1
-        if self._commits_since_snapshot >= self.snapshot_every_commits:
-            self._compact(candidate)
 
     def _compact(self, candidate: Blackboard) -> None:
         """Write a snapshot, mark it in the log, and drop what it subsumes."""

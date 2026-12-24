@@ -182,12 +182,22 @@ expectation the turn supplied. Both are model-free and both are read-only.
 Their answers carry what they did not check: the sections that were not
 searched, the omission counts, and the sequence the answer is true at.
 
-A route that writes exists too, and it gets no second write path. Its
-proposals are committed by the Gatekeeper, and the seam adds three
+A route that writes exists too — `memory` — and it gets no second write
+path. Its proposals are committed by the Gatekeeper, and the seam adds three
 guarantees of its own: the proposal names the sequence the route read, it is
 stamped with the route's own name, and one route turn is bounded. A route
 may report the outcome of its own write after the commit, because it cannot
 know the outcome when it answers.
+
+The memory route writes to the notes section, with the board's existing note
+op. A dedicated op was considered and rejected: the op vocabulary is
+persisted in the write-ahead log and in the snapshots, so a new op would
+make a board written by this core unreadable by an older one.
+
+A note is part of the shared projection, so it is part of the prompt the
+next turn sends. That changes the prompt prefix, and prefix reuse depends on
+the serving stack: nothing here measures a cache hit, and the effect is
+disclosed rather than quantified.
 
 ## The agent boundary
 
