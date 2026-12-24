@@ -3,6 +3,7 @@ from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 import pytest
+from pydantic import ValidationError
 
 from platos_engine.gatekeeper import Gatekeeper, GatekeeperError
 from platos_engine.state import Blackboard, DeltaProposal, DeltaSource
@@ -18,6 +19,7 @@ def test_commit_structured_fact_and_sim_result(board: Blackboard) -> None:
             op="record_sim_result",
             key="ttft_p95_ms",
             value={"value": 142, "batch": 1},
+            expected_seq=0,
         ),
     )
     assert board.seq == 1
@@ -35,6 +37,7 @@ def test_rejects_goal_overwrite(board: Blackboard) -> None:
                 op="set_fact",
                 key="goal",
                 value="Do something else",
+                expected_seq=0,
             ),
         )
 
@@ -53,6 +56,7 @@ def test_rejects_raw_prose_transcript(board: Blackboard, value: object) -> None:
         op="set_fact",
         key="summary",
         value=value,
+        expected_seq=0,
     )
     with pytest.raises(GatekeeperError, match="prose transcript"):
         Gatekeeper().commit(board, proposal)
@@ -75,6 +79,7 @@ def test_rejects_invalid_nested_values(board: Blackboard, value: object, message
         op="set_fact",
         key="payload",
         value=value,
+        expected_seq=0,
     )
     with pytest.raises(GatekeeperError, match=message):
         Gatekeeper().commit(board, proposal)
@@ -91,6 +96,7 @@ def test_rejects_excessive_nesting_depth(board: Blackboard) -> None:
         op="set_fact",
         key="deep",
         value=value,
+        expected_seq=0,
     )
     with pytest.raises(GatekeeperError, match="depth 12"):
         Gatekeeper().commit(board, proposal)
@@ -103,6 +109,7 @@ def test_rejects_oversized_delta(board: Blackboard) -> None:
         op="set_fact",
         key="large",
         value="x" * 100,
+        expected_seq=0,
     )
     with pytest.raises(GatekeeperError, match="exceeds limit"):
         Gatekeeper(max_delta_bytes=64).commit(board, proposal)
@@ -143,7 +150,8 @@ def test_snapshot_is_deeply_isolated(board: Blackboard) -> None:
     board.facts["nested"] = {"items": [1]}
     snapshot = Gatekeeper().snapshot(board)
     snapshot.facts["nested"]["items"].append(2)
-    snapshot.mission = board.mission.model_copy(update={"goal": "other"})
+    with pytest.raises(ValidationError):
+        snapshot.mission = board.mission.model_copy(update={"goal": "other"})
     assert board.facts == {"nested": {"items": [1]}}
     assert board.mission.goal == "Build a reliable shared-state router."
 
@@ -151,7 +159,7 @@ def test_snapshot_is_deeply_isolated(board: Blackboard) -> None:
 def test_history_is_bounded(board: Blackboard, make_proposal) -> None:
     gatekeeper = Gatekeeper(max_history_deltas=3)
     for index in range(6):
-        gatekeeper.commit(board, make_proposal(f"fact-{index}", index))
+        gatekeeper.commit(board, make_proposal(f"fact-{index}", index, expected_seq=index))
     assert board.seq == 6
     assert [delta.seq for delta in board.history] == [4, 5, 6]
 
@@ -188,7 +196,9 @@ def test_persistence_failure_leaves_live_board_unchanged(
 
 
 def test_concurrent_writers_are_serialized(board: Blackboard) -> None:
-    gatekeeper = Gatekeeper(max_history_deltas=50)
+    # Freshness is disabled here on purpose: this test isolates the writer lock,
+    # so every writer commits without declaring the sequence it read.
+    gatekeeper = Gatekeeper(max_history_deltas=50, require_expected_seq=False)
 
     def write(index: int) -> int:
         proposal = DeltaProposal(

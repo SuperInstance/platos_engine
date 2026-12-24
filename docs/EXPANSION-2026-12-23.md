@@ -1,0 +1,185 @@
+# Expansion design record — 2026-12-23
+
+**Branch:** `feat/t1-integrity` · **Tree reviewed:** `c2d1dfb748e785602ab358c8cabfd8500eda3627`
+
+Durable record of a multi-model design effort and the entry point for agents arriving later.
+Self-contained; no conversation history needed. All `file:line` citations refer to the
+reviewed tree (before the T1 fixes landed). Read with
+[ARCHITECTURE.md](ARCHITECTURE.md), [SECURITY.md](SECURITY.md),
+[VALIDATION.md](VALIDATION.md), [../AGENTS.md](../AGENTS.md).
+
+## 1. Method
+
+Four subagents ran against the same tree, each from a different model family with a
+deliberately divergent lens:
+
+| Model | Lens |
+| --- | --- |
+| `minimax/MiniMax-M4` (reasoning effort: max) | Architecture, extension points, latent risks |
+| `provider-0c280f/ByteDance/Seed-2.0-pro` | Product surface, application scenarios, adoption blockers |
+| `provider-0c280f/deepseek-ai/DeepSeek-V4-Pro` | Formal semantics, invariants, verification gaps |
+| `provider-0c280f/zai-org/GLM-4.7` | Wild card: unconventional paths, roadmap, unknown-unknowns |
+
+A fifth requested model, `minimax/DeepSeek-Flash`, could not be launched because it
+requires an explicit reasoning-effort setting that was not authorized; rather than guess an
+effort, the wild-card lens was reassigned to a different model family, preserving the
+four-lens split.
+
+A second round then ran two further models against the same tree, each with a lens the
+first round did not cover: `provider-0c280f/zai-org/GLM-5.3` for an adversarial attack on
+the round-one conclusions and the resulting plan, and `provider-0c280f/tencent/Hy4` for the
+agent-facing contract design. At the owner's direction, `GLM-4.7` was retired as obsolete
+after its report was delivered and replaced by `GLM-5.3` and `Hy4` for all subsequent
+rounds.
+
+Two reliability facts govern the rest of the record. Every load-bearing claim was
+re-verified by the parent agent against the real code, and claims not groundable in
+`platos_engine/` were
+discarded. One model's report contained factual errors — it described APIs, files, and
+configuration keys that do not exist. Those errors were filtered out rather than
+corrected, which is why every code claim below cites `file:line`.
+
+## 2. Confirmed defects
+
+Confirmed **by execution**, not by reading code. All three are fixed on this branch and
+regression tests were added in the same branch; each entry states the defect in the past
+tense and the guarantee that now holds.
+
+### 2.1 Projection recency — highest impact
+
+*Symptom.* `render_state_diff` picked the last-N entries per section by dict insertion
+order (`state.py:121`–`state.py:123`) while `Gatekeeper._apply` updated keys in place
+(`gatekeeper.py:102`–`gatekeeper.py:115`); Python keeps a key's first-insertion position
+on reassignment, so a just-written key could be *dropped* while a stale key survived.
+*Demonstrated:* after re-writing `aaa`, a 2-item projection kept `bbb`/`ccc` and dropped
+`aaa`.
+
+*Why it matters.* That projection builds every model prompt
+(`prompts.py:18`–`prompts.py:28`), contradicting the docstring at `state.py:104` and
+withholding fresh state from models.
+
+*Fix.* The projection now retains the most recently **written** entries; omission counts
+stay truthful.
+
+### 2.2 Mission frame mutability
+
+*Symptom.* `Blackboard.mission` was a mutable field on a non-frozen model with
+`validate_assignment=True` (`state.py:86`, `state.py:88`), so
+`board.mission = MissionFrame(goal="HIJACKED")` succeeded. *Root cause:* the reserved-key
+rule (`gatekeeper.py:16`, `gatekeeper.py:66`) guarded mission keys *inside deltas*, not the
+field on the board; `MissionFrame` was frozen (`state.py:21`–`state.py:24`), the container
+was not. This contradicted the immutability and single-writer claims in
+`docs/ARCHITECTURE.md` and `README.md`.
+
+*Fix.* The frame can no longer be replaced by ordinary board assignment.
+
+### 2.3 Silent value coercion
+
+*Symptom.* `_apply` stored `str(proposal.value)` for `set_open_question` and
+`add_constraint_note` (`gatekeeper.py:109`, `gatekeeper.py:111`), turning a structured
+value into a Python repr such as `"{'a': 1}"` with **no error raised**. The sections were
+typed `dict[str, str]` (`state.py:92`–`state.py:93`), so it type-checked and looked
+intentional.
+
+*Fix.* Values now survive the commit path unstringified; unrepresentable values fail
+loudly.
+
+### 2.4 Fail-open freshness hole
+
+`commit_many` skipped the stale-write check whenever `expected_seq` was `None`
+(`gatekeeper.py:137`), so freshness was enforced by worker convention rather than the write
+path, and a proposal could omit the field. Freshness is now enforced by the write path
+itself.
+
+## 3. Where the models disagreed
+
+| Question | A | B | C | Resolution |
+| --- | --- | --- | --- | --- |
+| Plugin loading / discovery | Entry-point discovery | Explicit registry | Import scanned files | **B** — no import-time side effects; A returns in T2 as opt-in, C rejected. |
+| Auto merge/rebase of stale proposals | Rebase onto current board | Reject stale writes (today) | Field-wise merge, last writer wins | **B** — fail-closed and documented (`docs/ARCHITECTURE.md:99`); C only inside one atomic batch, where order defines the winner. |
+| Snapshot restore without a WAL | Restore latest snapshot | Append-only WAL + compaction | Snapshot-only | **B** — a lone snapshot cannot reconstruct rejected proposals: it restores state, not authority. |
+| HTTP framework in core | Add FastAPI/Starlette | Stdlib `http.server` | Sibling repo only | **C** — core keeps `pydantic`/`httpx`/`pyyaml`; HTTP gets its own release cadence and security surface. |
+| Cost-aware routing with a price catalog | In-repo USD catalog | Configured thresholds only | Per-call provider estimate | **B** — a catalog asserts prices that decay; cost becomes an optional observer in T6. |
+| CRDT / lattice merge | CRDT for `facts` | Last-writer-wins per key, ordered batches (today) | Append-only log, derived view | **B** — CRDT merge over untyped values has no defined conflict rule; the log is the T4 *persistence* shape. |
+
+## 4. Tranche plan
+
+| Tranche | Goal | Deliverables | Exit criterion (measurable) | Status |
+| --- | --- | --- | --- | --- |
+| **T1** integrity | Fail closed on write | Recency-correct projection; non-assignable mission frame; structure-preserving values; freshness enforced regardless of `expected_seq`; regression tests | Tests assert: `aaa` survives a 2-item projection; mission reassignment raises; dict values survive as JSON; freshness-less proposals are rejected | Complete on this branch |
+| **T2** SDK core | Make the engine embeddable | Public `platos_engine.sdk` entry points (build, submit turn, subscribe); documented `Protocol` extension points; explicit plugin registry; `py.typed` | An out-of-tree package supplies a custom worker and completes a turn via only documented public imports, core dependencies unchanged | Not started |
+| **T3** route seam | Add routes without editing core | Config-driven route registry; per-route capability protocols; new routes (retrieval, verification, memory) under the existing precedence (`router.py:48`) | A new route needs one protocol plus one YAML block, zero edits to `engine.py` routing branches, and precedence tests | Not started |
+| **T4** persistence & observability | Make runs reconstructible | Append-only WAL with snapshot compaction; restore on startup; JSONL event log of proposals, commits, rejections; rejection counters | A deterministic test kills a process and rebuilds an identical board from WAL plus snapshot; each rejection is a structured event | Not started |
+| **T5** sibling repositories | Broaden the surface, not the core | `platos-engine-mcp` and `platos-engine-http`, each depending on the core and registering into it | Both install and run against the released core, add no required dependency to it, and leave the core CI matrix unchanged | Not started |
+| **T6** long horizon | Extend the runtime envelope | Rust port of the state/Gatekeeper core; declarative policy engine; multi-session scheduler with budgets; cost accounting as observations | A Rust implementation reproduces the Python Gatekeeper's accept/reject decisions on a shared conformance corpus, agreeing on every case | Not started |
+
+## 5. Repository split rule
+
+Approved rule, governing every future addition:
+
+- The **core package stays dependency-light and offline-CI-friendly**: importable and
+  testable with no external services.
+- A variant that **adds a runtime dependency, its own security surface, or a different
+  release cadence** becomes a **sibling repository** that depends on the core and registers
+  into it; the core never carries someone else's dependency graph.
+- A variant that **shares the state model and the Gatekeeper contract** and can be
+  **disabled with no change to core semantics** stays **in the core as a
+  configuration-selected option**.
+
+Intended siblings: **`platos-engine-mcp`** and **`platos-engine-http`**, both created
+**public**, matching the account's convention. The account already contains an unrelated
+project named `plato-portal`, so the `platos-engine-*` prefix avoids that collision.
+
+## 6. Rejected ideas
+
+- **CRDT/lattice merge for untyped values** — no defined conflict rule; convergence would
+  be accidental rather than specified.
+- **Calibrated-probability semantics for confidence** — the router's confidence is an
+  uncalibrated model estimate (`router.py:23`–`router.py:30`).
+- **Automatic retry of stale proposals** — a retry re-runs inference, costing money and
+  possibly duplicating side effects.
+- **Token counting for projections** — tokenizers are provider-specific;
+  character limits (`state.py:105`) are a transport safeguard, not a token budget.
+- **A web framework as a core dependency** — it drags a dependency tree and release
+  cadence into a package whose value is deterministic and embeddable.
+- **Filesystem-scanning plugin discovery** — importing found files executes arbitrary code
+  at import time.
+- **A full GraphQL schema before any HTTP user exists** — a schema written ahead of its
+  first consumer is a guess that pre-empts T5 decisions.
+- **A cost catalog asserting USD prices** — prices change and are provider-specific, so
+  the catalog would assert quietly false facts.
+
+## 7. Open questions that would change the design
+
+1. **How long does a mission board live, and is bounded history enough?** History is
+   trimmed to a configured bound (`gatekeeper.py:36`, default 25); long missions change
+   trim policy and projection bounds.
+2. **Will the engine be nested inside other agents?** Inside a host agent with its own
+   state, keys, sections, and snapshot paths all need namespacing; today's global key
+   space (`state.py:89`–`state.py:93`) would be wrong.
+3. **Do delta sources need different authority levels?** `DeltaSource` covers `local`,
+   `cloud`, `fanout`, `simulation`, `human` (`state.py:13`–`state.py:19`), all equal today;
+   ranking or per-key authority changes validation.
+4. **Should the mission frame ever evolve?** It is frozen (`state.py:21`–`state.py:24`);
+   amendable goals need an explicit Gatekeeper operation, not field assignment.
+5. **What local-route latency is acceptable?** It decides whether projection bounds and
+   prompt prefix are the right lever, and what a memory route must beat.
+6. **What sandbox concurrency is required?** `SandboxWorker` targets one preconfigured
+   container; parallel simulations need isolation and limit decisions first.
+7. **How much durability across process or node failure?** Snapshot replacement is atomic
+   per file (`gatekeeper.py:168`) but snapshots are not restored on startup
+   (`docs/ARCHITECTURE.md:101`); the tolerance decides WAL vs replicated log vs neither.
+
+## 8. Evidence discipline
+
+Standing rule carried forward from `AGENTS.md` and `docs/VALIDATION.md`. A green suite
+proves deterministic Python behavior and packaging **under the tested inputs only**. It is
+**not** evidence of a live SGLang/vLLM/cloud request, a RadixAttention cache hit,
+sub-second latency, a Jetson Thor memory footprint, Docker execution, sandbox-escape
+resistance, voice support, or production deployment.
+
+The §2 defects were established by executing
+deterministic code paths; the sibling repositories, HTTP API, MCP server, and web console
+are **planned**, not built. No live model request, cloud call, cache hit, latency
+measurement, Docker run, or hardware validation was performed for this document. No future
+document or commit message may upgrade a mocked path into a validated one.

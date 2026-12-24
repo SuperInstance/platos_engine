@@ -9,13 +9,24 @@ import tempfile
 import threading
 from collections.abc import Iterable, Iterator
 from pathlib import Path
-from typing import Any
+from typing import Any, Literal
 
 from platos_engine.state import Blackboard, Delta, DeltaProposal
 
 _RESERVED_GOAL_KEYS = frozenset(
     {"goal", "mission", "mission_frame", "constraints", "success_criteria"}
 )
+
+ConflictPolicy = Literal["last_write_wins", "first_write_wins", "reject"]
+
+#: The blackboard section each delta op writes to. Two proposals conflict when
+#: they target the same section and key within a single batch.
+_SECTION_BY_OP = {
+    "set_fact": "facts",
+    "record_sim_result": "sim_results",
+    "set_open_question": "open_questions",
+    "add_constraint_note": "notes",
+}
 
 
 class GatekeeperError(ValueError):
@@ -38,14 +49,20 @@ class Gatekeeper:
         max_delta_bytes: int = 4096,
         max_history_deltas: int = 25,
         storage_dir: Path | None = None,
+        require_expected_seq: bool = True,
+        conflict_policy: ConflictPolicy = "last_write_wins",
     ) -> None:
         if max_delta_bytes < 1 or max_history_deltas < 1:
             raise ValueError("delta and history limits must be positive")
+        if conflict_policy not in ("last_write_wins", "first_write_wins", "reject"):
+            raise ValueError(f"unknown conflict policy '{conflict_policy}'")
         self.enforce_goal_immutability = enforce_goal_immutability
         self.reject_prose_transcripts = reject_prose_transcripts
         self.max_delta_bytes = max_delta_bytes
         self.max_history_deltas = max_history_deltas
         self.storage_dir = storage_dir
+        self.require_expected_seq = require_expected_seq
+        self.conflict_policy = conflict_policy
         self._lock = threading.RLock()
 
     @staticmethod
@@ -63,6 +80,12 @@ class Gatekeeper:
                 yield from Gatekeeper._values(item, depth + 1)
 
     def validate(self, proposal: DeltaProposal) -> None:
+        if self.require_expected_seq and proposal.expected_seq is None:
+            raise GatekeeperError(
+                f"Rejected delta '{proposal.key}': expected_seq is required, so freshness "
+                "is enforced rather than assumed. Pass require_expected_seq=False to "
+                "allow deliberately unconditional writes."
+            )
         if self.enforce_goal_immutability and proposal.key.lower() in _RESERVED_GOAL_KEYS:
             raise GatekeeperError(
                 f"Rejected delta for reserved key '{proposal.key}': mission frame is immutable."
@@ -98,17 +121,31 @@ class Gatekeeper:
         with self._lock:
             return board.model_copy(deep=True)
 
-    @staticmethod
-    def _apply(candidate: Blackboard, proposal: DeltaProposal, seq: int) -> Delta:
+    def _apply(
+        self,
+        candidate: Blackboard,
+        proposal: DeltaProposal,
+        seq: int,
+        written: dict[str, set[str]],
+    ) -> Delta:
+        """Apply one proposal to the candidate board.
+
+        The value is stored verbatim: no coercion, no repr formatting, so the
+        committed state is exactly what was validated.
+
+        Each section keeps update recency as its insertion order. A rewritten
+        key is moved to the end of its section so that bounded projections
+        retain the most recently written values.
+        """
         committed = Delta(seq=seq, **proposal.model_dump())
-        if proposal.op == "set_fact":
-            candidate.facts[proposal.key] = proposal.value
-        elif proposal.op == "record_sim_result":
-            candidate.sim_results[proposal.key] = proposal.value
-        elif proposal.op == "set_open_question":
-            candidate.open_questions[proposal.key] = str(proposal.value)
-        elif proposal.op == "add_constraint_note":
-            candidate.notes[proposal.key] = str(proposal.value)
+        section = _SECTION_BY_OP[proposal.op]
+        target: dict[str, Any] = getattr(candidate, section)
+        keys = written.setdefault(section, set())
+        superseded = proposal.key in keys
+        keys.add(proposal.key)
+        if not (superseded and self.conflict_policy == "first_write_wins"):
+            target.pop(proposal.key, None)
+            target[proposal.key] = proposal.value
         candidate.seq = seq
         candidate.history.append(committed)
         return committed
@@ -127,7 +164,14 @@ class Gatekeeper:
         board: Blackboard,
         proposals: Iterable[DeltaProposal],
     ) -> list[Delta]:
-        """Validate and commit a batch atomically, preserving proposal order."""
+        """Validate and commit a batch atomically, preserving proposal order.
+
+        When two proposals in one batch target the same section and key, the
+        configured conflict policy decides the surviving value: the default
+        keeps the last proposal in proposal order, "first_write_wins" keeps
+        the first, and "reject" refuses the whole batch. The order is always
+        the proposal order, never the completion order of concurrent workers.
+        """
         items = list(proposals)
         if not items:
             raise ValueError("commit_many requires at least one proposal")
@@ -139,9 +183,21 @@ class Gatekeeper:
                         f"Rejected stale delta '{proposal.key}': expected board seq "
                         f"{proposal.expected_seq}, current seq {board.seq}."
                     )
+            if self.conflict_policy == "reject":
+                seen: dict[str, set[str]] = {}
+                for proposal in items:
+                    section = _SECTION_BY_OP[proposal.op]
+                    keys = seen.setdefault(section, set())
+                    if proposal.key in keys:
+                        raise GatekeeperError(
+                            f"Rejected batch: conflicting proposals target key "
+                            f"'{proposal.key}' in section '{section}'."
+                        )
+                    keys.add(proposal.key)
             candidate = board.model_copy(deep=True)
+            written: dict[str, set[str]] = {}
             committed = [
-                self._apply(candidate, proposal, board.seq + index)
+                self._apply(candidate, proposal, board.seq + index, written)
                 for index, proposal in enumerate(items, start=1)
             ]
             candidate.history = candidate.history[-self.max_history_deltas :]

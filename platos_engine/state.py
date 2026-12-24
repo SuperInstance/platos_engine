@@ -81,15 +81,24 @@ class Delta(DeltaProposal):
 
 
 class Blackboard(BaseModel):
-    """Authoritative state. Workers receive snapshots, not mutable references."""
+    """Authoritative state. Workers receive snapshots, not mutable references.
+
+    The mission frame is frozen: it cannot be reassigned after construction,
+    so the only writer of authoritative state remains the Gatekeeper.
+
+    Each section dictionary keeps *update recency* as its insertion order. The
+    Gatekeeper moves a rewritten key to the end of its section, so the bounded
+    projection retains the most recently written values rather than the most
+    recently created ones.
+    """
 
     model_config = ConfigDict(extra="forbid", validate_assignment=True)
 
-    mission: MissionFrame
+    mission: MissionFrame = Field(frozen=True)
     facts: dict[str, Any] = Field(default_factory=dict)
     sim_results: dict[str, Any] = Field(default_factory=dict)
-    open_questions: dict[str, str] = Field(default_factory=dict)
-    notes: dict[str, str] = Field(default_factory=dict)
+    open_questions: dict[str, Any] = Field(default_factory=dict)
+    notes: dict[str, Any] = Field(default_factory=dict)
     history: list[Delta] = Field(default_factory=list)
     seq: int = Field(default=0, ge=0)
 
@@ -101,8 +110,12 @@ class Blackboard(BaseModel):
     ) -> str:
         """Render a deterministic, bounded JSON projection.
 
-        Newer entries are retained and omissions are counted explicitly. Character
-        limits are a transport safeguard, not a tokenizer-specific token limit.
+        Entries are retained by *update recency*: the most recently written
+        values in each section survive the item limit, because the Gatekeeper
+        moves a rewritten key to the end of its section. Omissions are counted
+        explicitly, but the counts do not identify which entries were dropped.
+        Character limits are a transport safeguard, not a tokenizer-specific
+        token limit.
         """
         if max_recent_deltas < 0 or max_items_per_section < 0 or max_chars < 128:
             raise ValueError("projection limits must be non-negative and max_chars >= 128")
