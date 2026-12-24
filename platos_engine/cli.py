@@ -136,7 +136,7 @@ def build_runtime(
 
 def _print_result(result: TurnResult) -> None:
     for error in result.errors:
-        print(f"worker warning: {error}", file=sys.stderr)
+        print(f"worker warning: {error.kind.value}: {error.message}", file=sys.stderr)
     for delta in result.committed:
         print(f"committed seq={delta.seq} {delta.op} {delta.key}")
     if result.answer:

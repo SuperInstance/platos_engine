@@ -30,6 +30,9 @@ platos = "platos_engine.cli:main"
 [tool.setuptools.packages.find]
 include = ["platos_engine*"]
 
+[tool.setuptools.package-data]
+platos_engine = ["py.typed"]
+
 [tool.pytest.ini_options]
 asyncio_mode = "auto"
 asyncio_default_fixture_loop_scope = "function"

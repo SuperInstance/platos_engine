@@ -5,8 +5,9 @@ import httpx
 import pytest
 
 from platos_engine.engine import Engine, EngineError
+from platos_engine.errors import ErrorKind
 from platos_engine.gatekeeper import Gatekeeper
-from platos_engine.inference import OpenAICompatibleClient
+from platos_engine.inference import InferenceError, OpenAICompatibleClient
 from platos_engine.router import (
     RouteAction,
     RouterAssessment,
@@ -69,7 +70,7 @@ class ControlledCloud:
         if self.gated:
             await self.release.wait()
         if self.fail:
-            raise RuntimeError("cloud unavailable")
+            raise InferenceError("cloud unavailable")
         return DeltaProposal(
             source=DeltaSource.CLOUD,
             agent_id="cloud-1",
@@ -168,7 +169,9 @@ async def test_worker_failure_cannot_commit_or_invent_answer(board: Blackboard) 
     result = await engine.process_turn("question")
     assert result.answer is None
     assert result.committed == ()
-    assert "cloud unavailable" in result.errors[0]
+    assert "cloud unavailable" in result.errors[0].message
+    assert result.errors[0].kind == ErrorKind.INFERENCE_FAILED
+    assert result.errors[0].retryable is True
     assert board.seq == 0
 
 
@@ -180,7 +183,9 @@ async def test_fanout_commits_successful_branches_atomically(board: Blackboard) 
     assert board.facts["risk"] == "bounded"
     assert board.open_questions["next_step"] == "Validate on target hardware"
     assert responder.boards[0].seq == 2
-    assert result.errors == ("verifier: controlled failure",)
+    assert len(result.errors) == 1
+    assert result.errors[0].message == "verifier: controlled failure"
+    assert result.errors[0].kind == ErrorKind.WORKER_FAILED
 
 
 async def test_all_fanout_failures_do_not_commit(board: Blackboard) -> None:
@@ -189,7 +194,7 @@ async def test_all_fanout_failures_do_not_commit(board: Blackboard) -> None:
     assert result.answer is None
     assert result.committed == ()
     assert board.seq == 0
-    assert any("every fan-out branch failed" in error for error in result.errors)
+    assert any("every fan-out branch failed" in error.message for error in result.errors)
 
 
 async def test_simulation_commits_result_before_response(board: Blackboard) -> None:
@@ -210,7 +215,7 @@ async def test_response_failure_preserves_committed_evidence(board: Blackboard) 
     assert result.answer is None
     assert len(result.committed) == 1
     assert board.seq == 1
-    assert "responder unavailable" in result.errors[-1]
+    assert "responder unavailable" in result.errors[-1].message
 
 
 async def test_concurrent_stale_worker_cannot_overwrite_newer_turn(board: Blackboard) -> None:
@@ -223,7 +228,10 @@ async def test_concurrent_stale_worker_cannot_overwrite_newer_turn(board: Blackb
     results = await asyncio.gather(first.task, second.task)
     assert sum(len(result.committed) for result in results) == 1
     assert (
-        sum("Rejected stale delta" in error for result in results for error in result.errors) == 1
+        sum(
+            "Rejected stale delta" in error.message for result in results for error in result.errors
+        )
+        == 1
     )
     assert board.seq == 1
 

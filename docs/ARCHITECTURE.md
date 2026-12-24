@@ -147,6 +147,43 @@ strict request. Either way the response is validated locally and a malformed
 or schema-invalid answer fails the turn. These rules are structural and are
 covered by tests; they have **not** been validated against a live provider.
 
+## The agent boundary
+
+The engine is written for an in-process Python caller. `platos_engine/sdk.py`
+adds a facade for callers that are not: another process, another language, or
+another framework.
+
+`PlatoSDK` offers five operations and one entry point:
+
+| Operation | Purpose |
+| --- | --- |
+| `submit_turn` | Start a turn; returns a turn id and the routing decision immediately |
+| `read_state` | The whole authoritative board, not the bounded projection |
+| `read_diff` | The bounded projection, with omission counts and a completeness flag |
+| `propose_delta` | Commit a delta proposed by an agent peer |
+| `read_turn` | Collect the settled outcome of a turn |
+| `dispatch` | One transport-agnostic request envelope in, one response or error envelope out |
+
+Three properties hold at the boundary:
+
+- **The Gatekeeper is still the only writer.** A peer proposal goes through
+  the same validation, freshness check, and atomic commit as a worker
+  proposal.
+- **Provenance is assigned by the core.** A caller may not supply `source` or
+  `agent_id`; the facade assigns them from the identity the front-end
+  authenticated. A caller supplies only the proposal body and the sequence it
+  read.
+- **Failures are structured.** `TurnError` carries a kind, a message, whether
+  retrying could help, and the board sequence the caller should re-read. A
+  stale write is retryable; a rejected delta is not.
+
+`platos_engine/protocol.py` holds the wire types: the envelope, the error
+codes, and the response shapes. `docs/PROTOCOL.md` is the specification a
+front-end in another language implements against.
+
+The boundary is a specification, not evidence. It says nothing about any live
+model request, cloud call, cache hit, latency, or deployment.
+
 ## Deliberate limitations
 
 - No automatic conflict merge exists for stale worker proposals. A losing turn
@@ -161,3 +198,6 @@ covered by tests; they have **not** been validated against a live provider.
   breaks the shared prefix. Equal prompt text makes reuse possible; it does
   not prove a cache hit.
 - The CLI is text-only. Voice streaming, barge-in, and audio timing remain future work.
+- The agent boundary has no subscription or event stream, no session registry
+  or multi-mission addressing, no cancellation, and no idempotency for
+  `propose_delta`. Those are the next additions, not present features.
