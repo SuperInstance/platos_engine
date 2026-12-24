@@ -173,6 +173,33 @@ def test_the_rejection_counters_count_by_reason(tmp_path: Path) -> None:
     assert EventLog(tmp_path / EVENTS_NAME).counters() == {"immutable": 1, "stale_seq": 1}
 
 
+def test_a_failed_audit_write_does_not_report_the_commit_as_failed(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The commit is durable, so a failure in the audit trail is not a failure.
+
+    The event log is written after the commit point, so a failure there
+    leaves a hole in the audit trail, not a hole in the board. The plain
+    commit path has to report it that way: a caller told the commit failed
+    would retry, and the retry would reuse a sequence the log already
+    holds.
+    """
+    board = make_board()
+    gatekeeper = Gatekeeper(storage_dir=tmp_path, snapshot_every_commits=10)
+
+    def fail(event: dict[str, object]) -> None:
+        raise OSError("the audit trail is unavailable")
+
+    monkeypatch.setattr(gatekeeper._events, "append", fail)
+    gatekeeper.commit(board, make_proposal("k", 1, expected_seq=0))
+
+    assert board.seq == 1
+    assert board.facts == {"k": 1}
+    restored, report = restore_board(tmp_path, goal="persist")
+    assert restored.facts == {"k": 1}
+    assert any("the audit trail has a hole" in note for note in report.warnings)
+
+
 def test_a_snapshot_compacts_the_log(tmp_path: Path) -> None:
     board = make_board()
     gatekeeper = Gatekeeper(storage_dir=tmp_path, snapshot_every_commits=2)

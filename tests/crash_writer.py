@@ -28,14 +28,14 @@ from platos_engine.state import Blackboard, DeltaProposal, DeltaSource, MissionF
 class _CrashBeforeLog(Gatekeeper):
     """Die before the batch reaches the log."""
 
-    def _persist(self, board, candidate, committed) -> None:
+    def _persist(self, board, candidate, committed):
         os._exit(91)
 
 
 class _CrashAfterLog(Gatekeeper):
     """Die after the batch is durable, before the compaction."""
 
-    def _compact(self, candidate) -> None:
+    def _compact(self, candidate):
         os._exit(92)
 
 

@@ -28,6 +28,7 @@ class TurnResult:
     answer: str | None
     committed: tuple[Delta, ...] = ()
     errors: tuple[TurnError, ...] = ()
+    warnings: tuple[str, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -108,6 +109,7 @@ class Engine:
     ) -> TurnResult:
         committed: list[Delta] = []
         errors: list[TurnError] = []
+        warnings: list[str] = []
         try:
             handler = None
             if self.routes is not None:
@@ -120,9 +122,11 @@ class Engine:
                 if outcome.proposals:
                     try:
                         self._check_route_proposals(handler, outcome.proposals, snapshot)
-                        route_committed = tuple(
-                            await self.gatekeeper.commit_many_async(self.board, outcome.proposals)
+                        report = await self.gatekeeper.commit_many_reported_async(
+                            self.board, outcome.proposals
                         )
+                        route_committed = report.committed
+                        warnings.extend(report.warnings)
                     except Exception as error:
                         # A refused route write keeps the route's answer, so
                         # the caller can see what was attempted alongside the
@@ -153,6 +157,7 @@ class Engine:
                     answer=answer,
                     committed=tuple(committed),
                     errors=tuple(errors),
+                    warnings=tuple(warnings),
                 )
             if decision.action == RouteAction.LOCAL:
                 answer = await self.responder.respond(turn, snapshot)
@@ -160,7 +165,9 @@ class Engine:
                 if self.cloud is None:
                     raise EngineError("cloud escalation is not configured")
                 proposal = await self.cloud.propose(turn, snapshot)
-                committed.append(await self.gatekeeper.commit_async(self.board, proposal))
+                report = await self.gatekeeper.commit_many_reported_async(self.board, [proposal])
+                committed.extend(report.committed)
+                warnings.extend(report.warnings)
                 answer = await self.responder.respond(turn, self.gatekeeper.snapshot(self.board))
             elif decision.action == RouteAction.FAN_OUT:
                 if self.fanout is None:
@@ -171,9 +178,11 @@ class Engine:
                 )
                 if not outcome.proposals:
                     raise EngineError("every fan-out branch failed validation or transport")
-                committed.extend(
-                    await self.gatekeeper.commit_many_async(self.board, outcome.proposals)
+                report = await self.gatekeeper.commit_many_reported_async(
+                    self.board, outcome.proposals
                 )
+                committed.extend(report.committed)
+                warnings.extend(report.warnings)
                 answer = await self.responder.respond(turn, self.gatekeeper.snapshot(self.board))
             elif decision.action == RouteAction.SIMULATE:
                 if self.sandbox is None:
@@ -184,7 +193,11 @@ class Engine:
                     decision.assessment.simulation_script,
                     snapshot.seq,
                 )
-                committed.append(await self.gatekeeper.commit_async(self.board, result.proposal))
+                report = await self.gatekeeper.commit_many_reported_async(
+                    self.board, [result.proposal]
+                )
+                committed.extend(report.committed)
+                warnings.extend(report.warnings)
                 answer = await self.responder.respond(turn, self.gatekeeper.snapshot(self.board))
             else:
                 raise EngineError(f"unsupported route {decision.action}")
@@ -194,6 +207,7 @@ class Engine:
                 answer=answer,
                 committed=tuple(committed),
                 errors=tuple(errors),
+                warnings=tuple(warnings),
             )
         except Exception as error:
             errors.append(classify_error(error, current_seq=self.board.seq))

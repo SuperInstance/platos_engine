@@ -33,6 +33,9 @@ class ErrorCode(StrEnum):
     TRANSPORT_FAILED = "transport_failed"
     NOT_FOUND = "not_found"
     UNSUPPORTED_VERSION = "unsupported_version"
+    PERSISTENCE_FAILED = "persistence_failed"
+    COMMIT_INDETERMINATE = "commit_indeterminate"
+    COMMIT_UNPUBLISHED = "commit_unpublished"
     INTERNAL = "internal"
 
 
@@ -115,7 +118,12 @@ class ReadDiffResponse(BaseModel):
 
 
 class ProposeDeltaResponse(BaseModel):
-    """The outcome of an agent-authored delta."""
+    """The outcome of an agent-authored delta.
+
+    The warnings say what is missing from the persisted state after the
+    commit. They do not undo it: a commit with a warning is a commit that
+    stands.
+    """
 
     model_config = ConfigDict(extra="forbid")
 
@@ -124,6 +132,7 @@ class ProposeDeltaResponse(BaseModel):
     applied: bool | None = None
     delta: dict[str, Any] | None = None
     error: WireError | None = None
+    warnings: list[str] = Field(default_factory=list)
 
 
 class SubscribeResponse(BaseModel):
@@ -156,4 +165,5 @@ class ReadTurnResponse(BaseModel):
     answer: str | None = None
     committed: list[dict[str, Any]] = Field(default_factory=list)
     errors: list[WireError] = Field(default_factory=list)
+    warnings: list[str] = Field(default_factory=list)
     final_seq: int

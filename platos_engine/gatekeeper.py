@@ -6,14 +6,26 @@ import asyncio
 import math
 import threading
 from collections.abc import Iterable, Iterator
+from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Literal
 
+from platos_engine.errors import (
+    CommitIndeterminate,
+    CommitNotPersisted,
+    CommitOutcome,
+    CommitUnpublished,
+    PersistencePoisoned,
+)
 from platos_engine.persistence import (
     EVENTS_NAME,
     WAL_NAME,
     EventLog,
+    RestoreError,
+    SyncError,
     WriteAheadLog,
+    WriteError,
+    lowest_unaudited,
     timestamp,
     write_snapshot,
 )
@@ -35,6 +47,22 @@ SECTION_BY_OP = {
     "set_open_question": "open_questions",
     "add_constraint_note": "notes",
 }
+
+
+@dataclass(frozen=True)
+class CommitReport:
+    """What one commit did.
+
+    The deltas are the commit. The warnings are the things that did not
+    happen after it — an audit trail with a hole in it, a compaction that
+    failed — and they do not undo it. A commit that carries warnings is a
+    commit that stands.
+    """
+
+    committed: tuple[Delta, ...]
+    outcome: CommitOutcome
+    seq: int | None = None
+    warnings: tuple[str, ...] = ()
 
 
 class GatekeeperError(ValueError):
@@ -122,6 +150,7 @@ class Gatekeeper:
         self._commits_since_snapshot = 0
         self._snapshot_written = False
         self._rejection_counts: dict[str, int] = {}
+        self._poisoned: str | None = None
 
     @staticmethod
     def _values(value: Any, depth: int = 0) -> Iterator[Any]:
@@ -259,11 +288,32 @@ class Gatekeeper:
         keeps the last proposal in proposal order, "first_write_wins" keeps
         the first, and "reject" refuses the whole batch. The order is always
         the proposal order, never the completion order of concurrent workers.
+
+        A storage failure raises, and the exception says what survived: the
+        commit did not happen, the commit is in an unknown state, or the
+        commit stands and the board was not advanced to it. The caller never
+        has to guess, and never has to treat a failed write as a failed
+        commit.
+        """
+        return list(self.commit_many_reported(board, proposals).committed)
+
+    def commit_many_reported(
+        self,
+        board: Blackboard,
+        proposals: Iterable[DeltaProposal],
+    ) -> CommitReport:
+        """Commit a batch and report what the commit did.
+
+        The report carries the deltas that were committed, the outcome, and
+        the warnings the commit left behind. A warning is not a failure: the
+        commit stands, the board is published, and the caller is told what
+        is missing from the persisted state.
         """
         items = list(proposals)
         if not items:
             raise ValueError("commit_many requires at least one proposal")
         with self._lock:
+            self._refuse_if_poisoned()
             try:
                 for proposal in items:
                     self.validate(proposal)
@@ -303,14 +353,32 @@ class Gatekeeper:
                 for index, proposal in enumerate(items, start=1)
             ]
             candidate.history = candidate.history[-self.max_history_deltas :]
+            warnings: list[str] = []
             if self.storage_dir is not None:
-                self._persist(board, candidate, committed)
-            self._publish(board, candidate)
-            return committed
+                warnings.extend(self._persist(board, candidate, committed))
+            try:
+                self._publish(board, candidate)
+            except Exception as error:
+                self._poison(
+                    f"the commit at sequence {candidate.seq} is durable but the live board "
+                    f"was not advanced to it ({error})"
+                )
+                raise CommitUnpublished(
+                    f"the commit at sequence {candidate.seq} is durable, but the live board was "
+                    f"not advanced to it ({error}). Do not resend it: restart and read the "
+                    "board instead.",
+                    seq=candidate.seq,
+                ) from error
+            return CommitReport(
+                committed=tuple(committed),
+                outcome=CommitOutcome.COMMITTED,
+                seq=board.seq,
+                warnings=tuple(warnings),
+            )
 
     def commit(self, board: Blackboard, proposal: DeltaProposal) -> Delta:
         """Validate and apply one delta atomically."""
-        return self.commit_many(board, [proposal])[0]
+        return self.commit_many_reported(board, [proposal]).committed[0]
 
     async def commit_async(self, board: Blackboard, proposal: DeltaProposal) -> Delta:
         """Commit without blocking the event loop on snapshot persistence."""
@@ -322,6 +390,13 @@ class Gatekeeper:
         """Commit a batch without blocking the event loop on snapshot persistence."""
         items = list(proposals)
         return await asyncio.to_thread(self.commit_many, board, items)
+
+    async def commit_many_reported_async(
+        self, board: Blackboard, proposals: Iterable[DeltaProposal]
+    ) -> CommitReport:
+        """Commit a batch without blocking the event loop, and report the outcome."""
+        items = list(proposals)
+        return await asyncio.to_thread(self.commit_many_reported, board, items)
 
     def persist_snapshot(self, board: Blackboard) -> Path:
         """Write a snapshot using same-directory atomic replacement.
@@ -372,7 +447,12 @@ class Gatekeeper:
                 f"{error} (and the rejection could not be recorded: {failure})"
             ) from error
 
-    def _persist(self, board: Blackboard, candidate: Blackboard, committed: list[Delta]) -> None:
+    def _persist(
+        self,
+        board: Blackboard,
+        candidate: Blackboard,
+        committed: list[Delta],
+    ) -> list[str]:
         """Make a commit durable, then compact it into a snapshot.
 
         The order is what makes a crash safe. The batch reaches the log and
@@ -380,20 +460,74 @@ class Gatekeeper:
         leaves no trace and the commit did not happen. A crash after it
         leaves a record, and a restore rebuilds the board from it, so the
         commit survives even though the live board never saw it.
+
+        The failures are separated by the commit point, because the caller
+        has to be able to tell them apart. Before the commit point a
+        failure means the commit did not happen and the retry is safe. At
+        the commit point a write that did not reach the file means the same
+        thing, while a write that reached the file but was not made durable
+        leaves the commit in an unknown state. After the commit point
+        nothing can undo the commit, so a failure there is a warning: the
+        commit stands, the board is published, and the caller is told what
+        is missing.
         """
         if self._wal is None or self._events is None:  # pragma: no cover - guarded by the caller
-            return
+            return []
+        warnings: list[str] = []
         if not self._snapshot_written:
             # The mission frame has to be durable before any commit, or a
             # restore cannot rebuild the board it was given: the log holds
             # the changes, and the snapshot holds the frame.
-            write_snapshot(board, self.storage_dir)
+            try:
+                self._write_mission_snapshot(board)
+            except OSError as error:
+                raise CommitNotPersisted(
+                    f"the mission frame could not be written, so the commit was not made: {error}"
+                ) from error
             self._snapshot_written = True
-        self._append_batch(committed)
-        self._append_commit_events(committed)
+        sequence = committed[-1].seq
+        try:
+            self._append_batch(committed)
+        except WriteError as error:
+            raise CommitNotPersisted(
+                f"the batch at sequence {sequence} did not reach the log, so the commit was "
+                f"not made: {error}. The retry is safe.",
+                seq=sequence,
+            ) from error
+        except SyncError as error:
+            self._poison(
+                f"the batch at sequence {sequence} was written but not made durable ({error})"
+            )
+            raise CommitIndeterminate(
+                f"the batch at sequence {sequence} was written but not made durable, so the "
+                f"commit is in an unknown state: {error}. Do not resend it: restart and read "
+                "the board instead.",
+                seq=sequence,
+            ) from error
+        except OSError as error:
+            # An unclassified storage failure cannot prove that the record
+            # was not written, and claiming otherwise would let a retry
+            # write a second batch at the same sequence.
+            self._poison(f"the batch at sequence {sequence} failed in an unknown way ({error})")
+            raise CommitIndeterminate(
+                f"the batch at sequence {sequence} failed in a way that does not say whether "
+                f"it was written: {error}. Do not resend it: restart and read the board "
+                "instead.",
+                seq=sequence,
+            ) from error
+        # Past the commit point. The commit stands from here on.
+        try:
+            self._append_commit_events(committed)
+        except OSError as error:
+            warnings.append(
+                f"the commit at sequence {sequence} is durable, but the audit trail could not "
+                f"record it: {error}. The audit trail has a hole at that sequence, and the "
+                "write-ahead log is kept back so the hole stays visible."
+            )
         self._commits_since_snapshot += 1
         if self._commits_since_snapshot >= self.snapshot_every_commits:
-            self._compact(candidate)
+            warnings.extend(self._compact(candidate))
+        return warnings
 
     def _append_batch(self, committed: list[Delta]) -> None:
         """Append the batch to the log and make it durable.
@@ -410,6 +544,25 @@ class Gatekeeper:
         }
         self._wal.append(batch)
 
+    def _write_mission_snapshot(self, board: Blackboard) -> None:
+        """Write the board's mission frame, before the first commit."""
+        write_snapshot(board, self.storage_dir)
+
+    def _append_commit_event(self, delta: Delta) -> None:
+        """Record one committed delta in the event log."""
+        self._events.append(
+            {
+                "type": "committed",
+                "seq": delta.seq,
+                "op": delta.op,
+                "key": delta.key,
+                "source": getattr(delta.source, "value", delta.source),
+                "agent_id": delta.agent_id,
+                "applied": delta.applied,
+                "ts": timestamp(),
+            }
+        )
+
     def _append_commit_events(self, committed: list[Delta]) -> None:
         """Record the commit in the event log.
 
@@ -420,24 +573,50 @@ class Gatekeeper:
         audit trail that looks complete and is not.
         """
         for delta in committed:
-            self._events.append(
-                {
-                    "type": "committed",
-                    "seq": delta.seq,
-                    "op": delta.op,
-                    "key": delta.key,
-                    "source": getattr(delta.source, "value", delta.source),
-                    "agent_id": delta.agent_id,
-                    "applied": delta.applied,
-                    "ts": timestamp(),
-                }
-            )
+            self._append_commit_event(delta)
 
-    def _compact(self, candidate: Blackboard) -> None:
-        """Write a snapshot, mark it in the log, and drop what it subsumes."""
+    def _compact(self, candidate: Blackboard) -> list[str]:
+        """Write a snapshot, mark it in the log, and drop what it subsumes.
+
+        A compaction that fails is a warning, not a failure. The commit it
+        was compacting stands, and the log simply stays longer than it
+        needed to.
+        """
         if self._wal is None or self._events is None:  # pragma: no cover - guarded by the caller
-            return
-        path = self.persist_snapshot(candidate)
+            return []
+        warnings: list[str] = []
+        try:
+            path = self._write_snapshot(candidate)
+        except (OSError, RestoreError) as error:
+            return [
+                f"the commit is durable, but the compaction snapshot could not be written: "
+                f"{error}. The log was not truncated."
+            ]
+        limit, note = self._truncation_limit(candidate.seq)
+        if note is not None:
+            warnings.append(note)
+        marker_note = self._append_snapshot_marker(candidate, path)
+        if marker_note is not None:
+            warnings.append(marker_note)
+            return warnings
+        try:
+            self._truncate_log(limit, marker_seq=candidate.seq)
+        except (OSError, RestoreError) as error:
+            warnings.append(f"the commit is durable, but the log could not be truncated: {error}.")
+        self._commits_since_snapshot = 0
+        return warnings
+
+    def _write_snapshot(self, candidate: Blackboard) -> Path:
+        """Write the compaction snapshot."""
+        return write_snapshot(candidate, self.storage_dir)
+
+    def _append_snapshot_marker(self, candidate: Blackboard, path: Path) -> str | None:
+        """Mark the compaction in both logs.
+
+        The write-ahead log's marker is what a restore reads, so it is the
+        one that has to be written. The audit trail's copy is a
+        convenience, and a failure to write it is a warning.
+        """
         marker = {
             "type": "snapshot",
             "seq": candidate.seq,
@@ -445,6 +624,61 @@ class Gatekeeper:
             "ts": timestamp(),
         }
         self._wal.append(marker)
-        self._events.append(marker)
-        self._wal.truncate_through(candidate.seq)
-        self._commits_since_snapshot = 0
+        try:
+            self._events.append(marker)
+        except OSError as error:
+            return f"the compaction marker could not be recorded in the audit trail: {error}."
+        return None
+
+    def _truncation_limit(self, seq: int) -> tuple[int, str | None]:
+        """Return how far the log may be truncated, and why it may not be further.
+
+        The log must not be truncated past a commit the audit trail does not
+        record. The write-ahead log's records are the only evidence that
+        such a commit exists: once they are dropped, the hole in the audit
+        trail becomes invisible, and a restore would report an audit trail
+        that looks complete and is not.
+        """
+        records, _ = self._wal.read_records()
+        try:
+            recorded = self._events.recorded_sequences()
+        except (RestoreError, OSError) as error:
+            return seq, (
+                f"the log was not truncated: the audit trail could not be read, so it is not "
+                f"known whether every commit was recorded ({error})"
+            )
+        unaudited = lowest_unaudited(records, recorded)
+        if unaudited is None:
+            return seq, None
+        limit = min(seq, unaudited - 1)
+        return limit, (
+            f"the log was truncated through sequence {limit} instead of {seq}: the audit trail "
+            f"does not record the commit at sequence {unaudited}, and truncating past it "
+            "would erase the only evidence that the audit trail has a hole there"
+        )
+
+    def _truncate_log(self, seq: int, *, marker_seq: int | None = None) -> None:
+        """Drop the records the snapshot subsumes."""
+        self._wal.truncate_through(seq, marker_seq=marker_seq)
+
+    def _poison(self, reason: str) -> None:
+        """Stop this instance from writing again.
+
+        After an indeterminate or an unpublished commit the live board is
+        behind the log. A retry would reuse the sequence the durable commit
+        already holds, and the log would hold two batches at that sequence,
+        so a restore would stop at the gap and drop the retried value
+        without saying so. Refusing to write is the only safe answer: the
+        operator restarts and reads the board instead.
+        """
+        self._poisoned = reason
+
+    def _refuse_if_poisoned(self) -> None:
+        """Refuse a write when an earlier commit left the state ambiguous."""
+        if self._poisoned is None:
+            return
+        raise PersistencePoisoned(
+            f"this process refused the write because an earlier commit left the persisted "
+            f"state ambiguous: {self._poisoned}. Do not resend it: restart and read the board "
+            "instead."
+        )

@@ -1,8 +1,23 @@
 """Plato's Engine: shared-state asynchronous multi-agent orchestration."""
 
 from platos_engine.engine import Engine, TurnHandle, TurnResult
-from platos_engine.errors import EngineError, ErrorKind, TurnError
-from platos_engine.gatekeeper import ConflictPolicy, Gatekeeper, GatekeeperError
+from platos_engine.errors import (
+    CommitIndeterminate,
+    CommitNotPersisted,
+    CommitOutcome,
+    CommitUnpublished,
+    EngineError,
+    ErrorKind,
+    PersistenceFailure,
+    PersistencePoisoned,
+    TurnError,
+)
+from platos_engine.gatekeeper import (
+    CommitReport,
+    ConflictPolicy,
+    Gatekeeper,
+    GatekeeperError,
+)
 from platos_engine.memory import MemoryHandler
 from platos_engine.protocol import (
     PROTOCOL_VERSION,
@@ -26,6 +41,11 @@ from platos_engine.verify import VerifyHandler
 __all__ = [
     "PROTOCOL_VERSION",
     "Blackboard",
+    "CommitIndeterminate",
+    "CommitNotPersisted",
+    "CommitOutcome",
+    "CommitReport",
+    "CommitUnpublished",
     "ConflictPolicy",
     "Delta",
     "DeltaProposal",
@@ -39,6 +59,8 @@ __all__ = [
     "GatekeeperError",
     "MemoryHandler",
     "MissionFrame",
+    "PersistenceFailure",
+    "PersistencePoisoned",
     "PlatoSDK",
     "RecallHandler",
     "Retryability",
