@@ -17,6 +17,85 @@ class EngineError(RuntimeError):
     """A turn could not complete its selected route."""
 
 
+class CommitOutcome(StrEnum):
+    """What a commit did to the persisted state.
+
+    The outcome is what a caller needs in order to decide what to do next,
+    and it is the one thing an error message cannot be trusted to carry.
+    """
+
+    NOT_COMMITTED = "not_committed"
+    INDETERMINATE = "indeterminate"
+    COMMITTED = "committed"
+
+
+class PersistenceFailure(OSError):
+    """A commit failed, and the failure says what survived.
+
+    A storage failure is not one thing, and the three cases need three
+    different responses:
+
+    * a write that never reached the file leaves the board untouched, and
+      the retry is safe;
+    * a write that reached the file but was not made durable leaves the
+      commit in an unknown state, because a restore may replay it or may
+      not;
+    * a commit that is durable but was never published leaves the live board
+      behind the log.
+
+    It is an `OSError` because it is a storage failure, and a caller that
+    already catches `OSError` keeps working.
+    """
+
+    outcome: CommitOutcome = CommitOutcome.NOT_COMMITTED
+
+    def __init__(self, message: str, *, seq: int | None = None) -> None:
+        super().__init__(message)
+        self.seq = seq
+
+
+class CommitNotPersisted(PersistenceFailure):
+    """Nothing durable was written, so the commit did not happen.
+
+    The retry is safe: the board and the log are exactly as they were.
+    """
+
+    outcome = CommitOutcome.NOT_COMMITTED
+
+
+class CommitIndeterminate(PersistenceFailure):
+    """The record was written but not made durable.
+
+    The commit may or may not survive a crash, and a blind retry would
+    write a second batch at the same sequence and make the log
+    unreplayable. The right response is to restart and read.
+    """
+
+    outcome = CommitOutcome.INDETERMINATE
+
+
+class CommitUnpublished(PersistenceFailure):
+    """The commit is durable, but the live board was never advanced to it.
+
+    The value is in the log and a restore will find it. The caller must not
+    resend it: the live board is behind, so a resend would reuse the
+    sequence the durable commit already holds.
+    """
+
+    outcome = CommitOutcome.COMMITTED
+
+
+class PersistencePoisoned(PersistenceFailure):
+    """The process refuses further writes because the state is ambiguous.
+
+    After an indeterminate or an unpublished commit the live board is behind
+    the log, so a retry would reuse a sequence the log already holds. The
+    process stops writing rather than corrupt the log.
+    """
+
+    outcome = CommitOutcome.INDETERMINATE
+
+
 class ErrorKind(StrEnum):
     """The class of a turn failure."""
 
@@ -27,6 +106,9 @@ class ErrorKind(StrEnum):
     INFERENCE_FAILED = "inference_failed"
     TRANSPORT_FAILED = "transport_failed"
     WORKER_FAILED = "worker_failed"
+    PERSISTENCE_FAILED = "persistence_failed"
+    COMMIT_INDETERMINATE = "commit_indeterminate"
+    COMMIT_UNPUBLISHED = "commit_unpublished"
     INTERNAL = "internal"
 
 
@@ -79,6 +161,14 @@ def _refusal_details(error: Exception) -> dict[str, str]:
     return details
 
 
+def _persistence_details(error: PersistenceFailure) -> dict[str, str]:
+    """Return the machine-readable fields a persistence failure carries."""
+    details = {"outcome": str(error.outcome)}
+    if error.seq is not None:
+        details["seq"] = str(error.seq)
+    return details
+
+
 def classify_error(error: Exception, *, current_seq: int | None = None) -> TurnError:
     """Map an exception to a structured error.
 
@@ -90,6 +180,40 @@ def classify_error(error: Exception, *, current_seq: int | None = None) -> TurnE
     from platos_engine.inference import InferenceError
 
     text = str(error)
+    if isinstance(error, PersistenceFailure):
+        details = _persistence_details(error)
+        if isinstance(error, PersistencePoisoned):
+            details["reason"] = "poisoned"
+            return TurnError(
+                kind=ErrorKind.COMMIT_INDETERMINATE,
+                message=text,
+                retryable=False,
+                current_seq=current_seq,
+                details=details,
+            )
+        if isinstance(error, CommitIndeterminate):
+            return TurnError(
+                kind=ErrorKind.COMMIT_INDETERMINATE,
+                message=text,
+                retryable=False,
+                current_seq=current_seq,
+                details=details,
+            )
+        if isinstance(error, CommitUnpublished):
+            return TurnError(
+                kind=ErrorKind.COMMIT_UNPUBLISHED,
+                message=text,
+                retryable=False,
+                current_seq=current_seq,
+                details=details,
+            )
+        return TurnError(
+            kind=ErrorKind.PERSISTENCE_FAILED,
+            message=text,
+            retryable=True,
+            current_seq=current_seq,
+            details=details,
+        )
     if isinstance(error, GatekeeperError):
         details = _refusal_details(error)
         if "stale delta" in text:

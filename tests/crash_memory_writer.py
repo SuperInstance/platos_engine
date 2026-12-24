@@ -51,9 +51,9 @@ class _Crashy(Gatekeeper):
         self.crash_on = crash_on
         self.writes = 0
 
-    def _persist(self, board, candidate, committed) -> None:
+    def _persist(self, board, candidate, committed):
         self.writes += 1
-        super()._persist(board, candidate, committed)
+        return super()._persist(board, candidate, committed)
 
 
 class _CrashBeforeLog(_Crashy):
@@ -77,10 +77,10 @@ class _CrashAfterLog(_Crashy):
 class _CrashAfterEvent(_Crashy):
     """Die after the audit event, before the compaction."""
 
-    def _compact(self, candidate) -> None:
+    def _compact(self, candidate):
         if self.writes >= self.crash_on:
             os._exit(93)
-        super()._compact(candidate)
+        return super()._compact(candidate)
 
 
 class _CrashAfterSnapshot(_Crashy):

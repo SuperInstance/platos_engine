@@ -116,14 +116,89 @@ def _atomic_write(path: Path, text: str) -> None:
             temporary.unlink()
 
 
+class WriteError(OSError):
+    """Raised when a record could not be written.
+
+    The file does not hold the record, or holds it only in part: a partial
+    line has no newline, and a restore discards it.
+    """
+
+
+class SyncError(OSError):
+    """Raised when a record was written but not made durable.
+
+    The bytes reached the file, so a reader may see the record even though
+    the writer could not promise that it survives a crash. The state is
+    indeterminate, not absent.
+    """
+
+
+def _file_size(path: Path) -> int:
+    """Return the size of a file, or zero when it does not exist."""
+    try:
+        return path.stat().st_size
+    except OSError:
+        return 0
+
+
 def _append_line(path: Path, record: dict[str, Any]) -> None:
-    """Append one JSON line and make it durable."""
-    path.parent.mkdir(parents=True, exist_ok=True)
+    """Append one JSON line and make it durable.
+
+    The write and the sync are separate steps, and they fail differently: a
+    write that fails leaves no record, while a sync that fails leaves a
+    record that may or may not survive a crash. The caller has to be able to
+    tell the two apart.
+
+    A write that fails part way through can leave half a line behind, and
+    half a line is worse than no line: the next append would join onto it
+    and corrupt the record after it. So a failed write is rolled back to
+    the size the file had before the append. If the rollback itself fails,
+    the file's contents are unknown, and the failure is reported as the
+    indeterminate one it is.
+    """
+    try:
+        path.parent.mkdir(parents=True, exist_ok=True)
+    except OSError as error:
+        raise WriteError(f"{path.name}: the log directory could not be created: {error}") from error
     line = json.dumps(record, separators=(",", ":"), sort_keys=True, default=str)
-    with path.open("a", encoding="utf-8") as handle:
-        handle.write(line + "\n")
-        handle.flush()
-        os.fsync(handle.fileno())
+    original = _file_size(path)
+    try:
+        handle = path.open("a", encoding="utf-8")
+    except OSError as error:
+        raise WriteError(
+            f"{path.name}: the record could not be opened for writing: {error}"
+        ) from error
+    failed: OSError | None = None
+    try:
+        with handle:
+            try:
+                handle.write(line + "\n")
+                handle.flush()
+            except OSError as error:
+                failed = error
+            else:
+                try:
+                    os.fsync(handle.fileno())
+                except OSError as error:
+                    raise SyncError(
+                        f"{path.name}: the record was written but not made durable: {error}"
+                    ) from error
+    except (WriteError, SyncError):
+        raise
+    except OSError as error:
+        raise SyncError(
+            f"{path.name}: the record was written but the file could not be closed: {error}"
+        ) from error
+    if failed is not None:
+        try:
+            os.truncate(path, original)
+        except OSError as rollback_error:
+            raise SyncError(
+                f"{path.name}: the record could not be written ({failed}) and the partial "
+                f"write could not be rolled back ({rollback_error}), so the file's contents "
+                "are unknown"
+            ) from rollback_error
+        raise WriteError(f"{path.name}: the record could not be written: {failed}") from failed
 
 
 def _read_lines(path: Path) -> tuple[list[str], list[str]]:
@@ -179,10 +254,17 @@ class WriteAheadLog:
             records.append(record)
         return records, notes
 
-    def truncate_through(self, seq: int) -> None:
-        """Drop the records a snapshot subsumes, keeping its marker."""
+    def truncate_through(self, seq: int, *, marker_seq: int | None = None) -> None:
+        """Drop the records a snapshot subsumes, keeping its marker.
+
+        The marker is the record that says the log was truncated, so it is
+        kept even when the truncation stops short of the snapshot's own
+        sequence: the marker says a snapshot exists, and the records above
+        the truncation limit are what is still in the log.
+        """
         records, _ = self.read_records()
-        kept = [record for record in records if _keeps(record, seq)]
+        keep_marker = seq if marker_seq is None else marker_seq
+        kept = [record for record in records if _keeps(record, seq, keep_marker)]
         lines = [
             json.dumps(record, separators=(",", ":"), sort_keys=True, default=str)
             for record in kept
@@ -191,14 +273,40 @@ class WriteAheadLog:
         _atomic_write(self.path, text)
 
 
-def _keeps(record: dict[str, Any], seq: int) -> bool:
+def _keeps(record: dict[str, Any], seq: int, marker_seq: int) -> bool:
     """Return whether a record survives a compaction at a sequence."""
     kind = record.get("type")
     if kind == "batch":
         return int(record.get("seq_to", 0)) > seq
     if kind == "snapshot":
-        return int(record.get("seq", 0)) == seq
+        return int(record.get("seq", 0)) == marker_seq
     return False
+
+
+def lowest_unaudited(
+    records: list[dict[str, Any]],
+    recorded: set[int],
+) -> int | None:
+    """Return the lowest sequence the log holds that the audit trail does not record.
+
+    The write-ahead log's records are the only evidence that such a commit
+    exists. Once they are dropped by a compaction, the hole in the audit
+    trail becomes invisible, and a restore would report an audit trail that
+    looks complete and is not.
+    """
+    lowest: int | None = None
+    for record in records:
+        if record.get("type") != "batch":
+            continue
+        for payload in record.get("deltas", []):
+            seq = payload.get("seq")
+            if seq is None:
+                continue
+            value = int(seq)
+            if value in recorded:
+                continue
+            lowest = value if lowest is None else min(lowest, value)
+    return lowest
 
 
 class EventLog:
@@ -232,6 +340,14 @@ class EventLog:
                 )
             events.append(event)
         return events
+
+    def recorded_sequences(self) -> set[int]:
+        """Return the sequences the audit trail records as committed."""
+        return {
+            int(event["seq"])
+            for event in self.read_events()
+            if event.get("type") == "committed" and "seq" in event
+        }
 
     def counters(self) -> dict[str, int]:
         """Return the number of rejections, by reason."""

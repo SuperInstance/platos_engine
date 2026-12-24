@@ -26,7 +26,12 @@ from typing import Any
 from pydantic import ValidationError
 
 from platos_engine.engine import Engine, TurnHandle
-from platos_engine.errors import ErrorKind, TurnError, classify_error
+from platos_engine.errors import (
+    ErrorKind,
+    PersistenceFailure,
+    TurnError,
+    classify_error,
+)
 from platos_engine.gatekeeper import Gatekeeper, GatekeeperError
 from platos_engine.protocol import (
     PROTOCOL_VERSION,
@@ -71,6 +76,9 @@ def _wire_code(kind: ErrorKind) -> ErrorCode:
         ErrorKind.INFERENCE_FAILED: ErrorCode.INFERENCE_FAILED,
         ErrorKind.TRANSPORT_FAILED: ErrorCode.TRANSPORT_FAILED,
         ErrorKind.WORKER_FAILED: ErrorCode.INFERENCE_FAILED,
+        ErrorKind.PERSISTENCE_FAILED: ErrorCode.PERSISTENCE_FAILED,
+        ErrorKind.COMMIT_INDETERMINATE: ErrorCode.COMMIT_INDETERMINATE,
+        ErrorKind.COMMIT_UNPUBLISHED: ErrorCode.COMMIT_UNPUBLISHED,
         ErrorKind.INTERNAL: ErrorCode.INTERNAL,
     }
     return mapping.get(kind, ErrorCode.INTERNAL)
@@ -202,17 +210,28 @@ class PlatoSDK:
                 ),
             )
         try:
-            delta = await self.gatekeeper.commit_async(self.board, parsed)
+            report = await self.gatekeeper.commit_many_reported_async(self.board, [parsed])
         except GatekeeperError as error:
             return ProposeDeltaResponse(
                 status="rejected",
                 error=_to_wire(classify_error(error, current_seq=self.board.seq)),
             )
+        except PersistenceFailure as error:
+            # The commit's outcome is in the error, not in the status: the
+            # status says the write did not produce a delta, and the error
+            # says whether the commit happened, is in an unknown state, or
+            # stands without the board having been advanced to it.
+            return ProposeDeltaResponse(
+                status="rejected",
+                error=_to_wire(classify_error(error, current_seq=self.board.seq)),
+            )
+        delta = report.committed[0]
         return ProposeDeltaResponse(
             status="committed",
             seq=delta.seq,
             applied=delta.applied,
             delta=delta.model_dump(mode="json"),
+            warnings=list(report.warnings),
         )
 
     async def subscribe(
@@ -303,6 +322,7 @@ class PlatoSDK:
             answer=result.answer,
             committed=[delta.model_dump(mode="json") for delta in result.committed],
             errors=[_to_wire(error) for error in result.errors],
+            warnings=list(result.warnings),
             final_seq=self.board.seq,
         )
 
