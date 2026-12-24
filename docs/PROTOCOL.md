@@ -56,9 +56,9 @@ A response envelope carries `kind: "response"`, `payload` = the operation's resp
 
 ### `submit_turn`
 
-Request payload `{"text": string}` (`sdk.py:359`); `idempotency_key` may also sit in the payload (`sdk.py:361`). Response (`protocol.py:76-86`): `turn_id`, `status` (always `"running"` at submission), `action` (`local` | `phone-a-friend` | `fan-out` | `simulate`), `rule` (the threshold rule that fired), `base_seq`, `filler_phrase` (nullable; present on cloud routes once routing has happened, `engine.py:77-82`).
+Request payload `{"text": string}` (`sdk.py:359`); `idempotency_key` may also sit in the payload (`sdk.py:361`). Response (`protocol.py:76-86`): `turn_id`, `status` (always `"running"` at submission), `action` (`local` | `phone-a-friend` | `fan-out` | `simulate`, or the name of a route the deployment registered), `rule` (the threshold rule that fired), `base_seq`, `filler_phrase` (nullable; present on cloud routes once routing has happened, `engine.py:77-82`).
 
-The turn runs in the background. Errors: `invalid_request` for an unknown operation or a non-request envelope; `internal` when the turn violates the engine's input limits, because `ValueError` classifies as internal (`errors.py:106-111`). Idempotent **only** with an `idempotency_key`: the facade caches the response in memory and returns the same `turn_id` (`sdk.py:99-114`). That cache is per-process and unbounded.
+The turn runs in the background. Errors: `invalid_request` for an unknown operation or a non-request envelope; `internal` when the turn violates the engine's input limits, because `ValueError` classifies as internal (`errors.py:106-111`). Idempotent **only** with an `idempotency_key`: the facade caches the response in memory and returns the same `turn_id` (`sdk.py:99-114`). That cache is per-process and bounded: it keeps the most recent 64 keys, and an evicted key's turn can be started again.
 
 ### `read_state`
 
@@ -385,12 +385,12 @@ No `event` envelope appears here. The protocol declares `kind: "event"` (`protoc
 | `submit_turn` | Start a turn; returns a turn id and the routing decision. | `{text: string, idempotency_key?: string|null}`, required: `text` |
 | `read_state` | Read the whole authoritative board. | `{}` |
 | `read_diff` | Read the bounded projection with omission counts and a completeness flag. | `{max_items_per_section?: integer ≥ 0, max_recent_deltas?: integer ≥ 0, max_chars?: integer ≥ 128}` |
-| `propose_delta` | Propose one structured change to the shared blackboard. | `{op: enum, key: string, value: any, confidence?: number 0–1, evidence_ref?: string|null, expected_seq?: integer ≥ 0}`, required: `op`, `key`, `value` |
+| `propose_delta` | Propose one structured change to the shared blackboard. | `{op: enum, key: string, value: any, confidence?: number 0–1, evidence_ref?: string|null, expected_seq: integer ≥ 0}`, required: `op`, `key`, `value`, `expected_seq` |
 | `read_turn` | Collect the settled outcome of a turn. | `{turn_id: string}`, required: `turn_id` |
 
 Every schema sets `additionalProperties: false`. Two consequences: no `source` or `agent_id` field exists, so provenance cannot be forged through a tool call; and the tool schema is flat, so a front-end maps tool arguments into the envelope payload — nested under `proposal` or flat, both accepted (`sdk.py:404-418`).
 
-One caveat: the tool schema does not mark `expected_seq` required, but the write path does (`gatekeeper.py:83`). A tool call that omits it is rejected with `validation_rejected`.
+The freshness declaration is required in the schema and required by the write path (`gatekeeper.py:83`); a proposal that omits `expected_seq` is rejected with `validation_rejected`. The two now agree. They did not once: the schema advertised it as optional while the write path failed closed without it, and the MCP sibling, built against that schema, refused to forward the field on the theory that the core assigns it. Every proposal it sent would have been rejected. The schema is the contract, and the sibling is the proof that the contract has to be checked against a real core, not only against its own tests.
 
 ## 9. Completeness and freshness guarantees
 
