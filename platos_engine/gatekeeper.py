@@ -4,13 +4,19 @@ from __future__ import annotations
 
 import asyncio
 import math
-import os
-import tempfile
 import threading
 from collections.abc import Iterable, Iterator
 from pathlib import Path
 from typing import Any, Literal
 
+from platos_engine.persistence import (
+    EVENTS_NAME,
+    WAL_NAME,
+    EventLog,
+    WriteAheadLog,
+    timestamp,
+    write_snapshot,
+)
 from platos_engine.state import Blackboard, Delta, DeltaProposal
 
 _RESERVED_GOAL_KEYS = frozenset(
@@ -33,6 +39,47 @@ class GatekeeperError(ValueError):
     """Raised when a proposed delta violates blackboard invariants."""
 
 
+class RejectedDelta(GatekeeperError):
+    """A refusal with a machine-readable reason and the proposal it refused.
+
+    The reason is what the event log counts and what an operator reads, so it
+    travels in the error rather than being inferred from the message. The
+    message stays the human-readable part.
+    """
+
+    def __init__(
+        self,
+        message: str,
+        *,
+        reason: str,
+        op: str | None = None,
+        key: str | None = None,
+        expected_seq: int | None = None,
+        current_seq: int | None = None,
+    ) -> None:
+        super().__init__(message)
+        self.reason = reason
+        self.op = op
+        self.key = key
+        self.expected_seq = expected_seq
+        self.current_seq = current_seq
+
+    def for_proposal(self, proposal: DeltaProposal) -> RejectedDelta:
+        """Return the same refusal with the proposal it refused attached."""
+        if self.op is not None and self.key is not None:
+            return self
+        return RejectedDelta(
+            str(self),
+            reason=self.reason,
+            op=proposal.op,
+            key=proposal.key,
+            expected_seq=(
+                self.expected_seq if self.expected_seq is not None else proposal.expected_seq
+            ),
+            current_seq=self.current_seq,
+        )
+
+
 class Gatekeeper:
     """Validate and atomically commit structured deltas.
 
@@ -51,9 +98,12 @@ class Gatekeeper:
         storage_dir: Path | None = None,
         require_expected_seq: bool = True,
         conflict_policy: ConflictPolicy = "last_write_wins",
+        snapshot_every_commits: int = 10,
     ) -> None:
         if max_delta_bytes < 1 or max_history_deltas < 1:
             raise ValueError("delta and history limits must be positive")
+        if snapshot_every_commits < 1:
+            raise ValueError("the snapshot interval must be positive")
         if conflict_policy not in ("last_write_wins", "first_write_wins", "reject"):
             raise ValueError(f"unknown conflict policy '{conflict_policy}'")
         self.enforce_goal_immutability = enforce_goal_immutability
@@ -63,57 +113,87 @@ class Gatekeeper:
         self.storage_dir = storage_dir
         self.require_expected_seq = require_expected_seq
         self.conflict_policy = conflict_policy
+        self.snapshot_every_commits = snapshot_every_commits
         self._lock = threading.RLock()
+        self._wal = WriteAheadLog(storage_dir / WAL_NAME) if storage_dir is not None else None
+        self._events = EventLog(storage_dir / EVENTS_NAME) if storage_dir is not None else None
+        self._commits_since_snapshot = 0
+        self._snapshot_written = False
+        self._rejection_counts: dict[str, int] = {}
 
     @staticmethod
     def _values(value: Any, depth: int = 0) -> Iterator[Any]:
         if depth > 12:
-            raise GatekeeperError("Rejected delta: nested value exceeds depth 12.")
+            raise RejectedDelta(
+                "Rejected delta: nested value exceeds depth 12.", reason="deeply_nested"
+            )
         yield value
         if isinstance(value, dict):
             for key, item in value.items():
                 if not isinstance(key, str):
-                    raise GatekeeperError("Rejected delta: JSON object keys must be strings.")
+                    raise RejectedDelta(
+                        "Rejected delta: JSON object keys must be strings.", reason="non_json"
+                    )
                 yield from Gatekeeper._values(item, depth + 1)
         elif isinstance(value, (list, tuple)):
             for item in value:
                 yield from Gatekeeper._values(item, depth + 1)
 
     def validate(self, proposal: DeltaProposal) -> None:
+        """Reject a proposal that violates the blackboard's invariants.
+
+        A refusal carries a machine-readable reason, so the event log can
+        count it and an operator can read it without parsing prose.
+        """
+        try:
+            self._validate(proposal)
+        except RejectedDelta as error:
+            raise error.for_proposal(proposal) from None
+
+    def _validate(self, proposal: DeltaProposal) -> None:
         if self.require_expected_seq and proposal.expected_seq is None:
-            raise GatekeeperError(
+            raise RejectedDelta(
                 f"Rejected delta '{proposal.key}': expected_seq is required, so freshness "
                 "is enforced rather than assumed. Pass require_expected_seq=False to "
-                "allow deliberately unconditional writes."
+                "allow deliberately unconditional writes.",
+                reason="freshness_required",
             )
         if self.enforce_goal_immutability and proposal.key.lower() in _RESERVED_GOAL_KEYS:
-            raise GatekeeperError(
-                f"Rejected delta for reserved key '{proposal.key}': mission frame is immutable."
+            raise RejectedDelta(
+                f"Rejected delta for reserved key '{proposal.key}': mission frame is immutable.",
+                reason="immutable",
             )
         values: list[Any] = []
         for value in self._values(proposal.value):
             values.append(value)
             if len(values) > 256:
-                raise GatekeeperError(f"Rejected delta '{proposal.key}': too many nested values.")
+                raise RejectedDelta(
+                    f"Rejected delta '{proposal.key}': too many nested values.",
+                    reason="too_many_nodes",
+                )
         if self.reject_prose_transcripts:
             for value in values:
                 if isinstance(value, str) and (value.count("\n") > 6 or len(value) > 512):
-                    raise GatekeeperError(
-                        f"Rejected delta '{proposal.key}': looks like a raw prose transcript."
+                    raise RejectedDelta(
+                        f"Rejected delta '{proposal.key}': looks like a raw prose transcript.",
+                        reason="prose_transcript",
                     )
         for value in values:
             if isinstance(value, float) and not math.isfinite(value):
-                raise GatekeeperError(f"Rejected delta '{proposal.key}': non-finite number.")
+                raise RejectedDelta(
+                    f"Rejected delta '{proposal.key}': non-finite number.", reason="non_finite"
+                )
         try:
             size = proposal.byte_size()
         except (TypeError, ValueError) as error:
-            raise GatekeeperError(
-                f"Rejected delta '{proposal.key}': value is not strict JSON."
+            raise RejectedDelta(
+                f"Rejected delta '{proposal.key}': value is not strict JSON.", reason="non_json"
             ) from error
         if size > self.max_delta_bytes:
-            raise GatekeeperError(
+            raise RejectedDelta(
                 f"Rejected delta '{proposal.key}': {size} bytes exceeds "
-                f"limit of {self.max_delta_bytes}."
+                f"limit of {self.max_delta_bytes}.",
+                reason="oversized",
             )
 
     def snapshot(self, board: Blackboard) -> Blackboard:
@@ -182,24 +262,38 @@ class Gatekeeper:
         if not items:
             raise ValueError("commit_many requires at least one proposal")
         with self._lock:
-            for proposal in items:
-                self.validate(proposal)
-                if proposal.expected_seq is not None and proposal.expected_seq != board.seq:
-                    raise GatekeeperError(
-                        f"Rejected stale delta '{proposal.key}': expected board seq "
-                        f"{proposal.expected_seq}, current seq {board.seq}."
-                    )
-            if self.conflict_policy == "reject":
-                seen: dict[str, set[str]] = {}
+            try:
                 for proposal in items:
-                    section = _SECTION_BY_OP[proposal.op]
-                    keys = seen.setdefault(section, set())
-                    if proposal.key in keys:
-                        raise GatekeeperError(
-                            f"Rejected batch: conflicting proposals target key "
-                            f"'{proposal.key}' in section '{section}'."
+                    self.validate(proposal)
+                    if proposal.expected_seq is not None and proposal.expected_seq != board.seq:
+                        raise RejectedDelta(
+                            f"Rejected stale delta '{proposal.key}': expected board seq "
+                            f"{proposal.expected_seq}, current seq {board.seq}.",
+                            reason="stale_seq",
+                            op=proposal.op,
+                            key=proposal.key,
+                            expected_seq=proposal.expected_seq,
+                            current_seq=board.seq,
                         )
-                    keys.add(proposal.key)
+                if self.conflict_policy == "reject":
+                    seen: dict[str, set[str]] = {}
+                    for proposal in items:
+                        section = _SECTION_BY_OP[proposal.op]
+                        keys = seen.setdefault(section, set())
+                        if proposal.key in keys:
+                            raise RejectedDelta(
+                                f"Rejected batch: conflicting proposals target key "
+                                f"'{proposal.key}' in section '{section}'.",
+                                reason="conflict_reject",
+                                op=proposal.op,
+                                key=proposal.key,
+                                expected_seq=proposal.expected_seq,
+                                current_seq=board.seq,
+                            )
+                        keys.add(proposal.key)
+            except GatekeeperError as error:
+                self._record_rejection(error, board)
+                raise
             candidate = board.model_copy(deep=True)
             written: dict[str, set[str]] = {}
             committed = [
@@ -208,7 +302,7 @@ class Gatekeeper:
             ]
             candidate.history = candidate.history[-self.max_history_deltas :]
             if self.storage_dir is not None:
-                self.persist_snapshot(candidate)
+                self._persist(board, candidate, committed)
             self._publish(board, candidate)
             return committed
 
@@ -228,28 +322,108 @@ class Gatekeeper:
         return await asyncio.to_thread(self.commit_many, board, items)
 
     def persist_snapshot(self, board: Blackboard) -> Path:
-        """Write a snapshot using same-directory atomic replacement."""
+        """Write a snapshot using same-directory atomic replacement.
+
+        The snapshot is the compaction point: it holds the whole board, so the
+        log's records at or below its sequence can be dropped.
+        """
         if self.storage_dir is None:
             raise ValueError("snapshot persistence is not configured")
         with self._lock:
-            self.storage_dir.mkdir(parents=True, exist_ok=True)
-            path = self.storage_dir / "blackboard.latest.json"
-            temporary: Path | None = None
-            try:
-                with tempfile.NamedTemporaryFile(
-                    mode="w",
-                    encoding="utf-8",
-                    dir=self.storage_dir,
-                    prefix=".blackboard.",
-                    suffix=".tmp",
-                    delete=False,
-                ) as handle:
-                    temporary = Path(handle.name)
-                    handle.write(board.model_dump_json(indent=2))
-                    handle.flush()
-                    os.fsync(handle.fileno())
-                temporary.replace(path)
-            finally:
-                if temporary is not None and temporary.exists():
-                    temporary.unlink()
-            return path
+            return write_snapshot(board, self.storage_dir)
+
+    @property
+    def rejection_counts(self) -> dict[str, int]:
+        """Return the refusals this instance made, by reason.
+
+        These are the counts since this process started. The durable counts,
+        which survive a restart, are the event log's.
+        """
+        return dict(self._rejection_counts)
+
+    def _record_rejection(self, error: GatekeeperError, board: Blackboard) -> None:
+        """Record one refusal in the event log.
+
+        The event carries the reason, the operation, the key, the sequence
+        the writer read, and the sequence the board is at. It carries no
+        value, so an audit trail does not disclose what a mission holds.
+        """
+        reason = getattr(error, "reason", "validation")
+        self._rejection_counts[reason] = self._rejection_counts.get(reason, 0) + 1
+        if self._events is None:
+            return
+        event = {
+            "type": "rejected",
+            "code": reason,
+            "reason": reason,
+            "op": getattr(error, "op", None),
+            "key": getattr(error, "key", None),
+            "message": str(error),
+            "expected_seq": getattr(error, "expected_seq", None),
+            "current_seq": board.seq,
+            "ts": timestamp(),
+        }
+        try:
+            self._events.append(event)
+        except OSError as failure:
+            raise GatekeeperError(
+                f"{error} (and the rejection could not be recorded: {failure})"
+            ) from error
+
+    def _persist(self, board: Blackboard, candidate: Blackboard, committed: list[Delta]) -> None:
+        """Make a commit durable, then compact it into a snapshot.
+
+        The order is what makes a crash safe. The batch reaches the log and
+        is made durable first: that is the commit point. A crash before it
+        leaves no trace and the commit did not happen. A crash after it
+        leaves a record, and a restore rebuilds the board from it, so the
+        commit survives even though the live board never saw it.
+        """
+        if self._wal is None or self._events is None:  # pragma: no cover - guarded by the caller
+            return
+        if not self._snapshot_written:
+            # The mission frame has to be durable before any commit, or a
+            # restore cannot rebuild the board it was given: the log holds
+            # the changes, and the snapshot holds the frame.
+            write_snapshot(board, self.storage_dir)
+            self._snapshot_written = True
+        batch = {
+            "type": "batch",
+            "seq_from": committed[0].seq,
+            "seq_to": committed[-1].seq,
+            "ts": timestamp(),
+            "deltas": [delta.model_dump(mode="json") for delta in committed],
+        }
+        self._wal.append(batch)
+        for delta in committed:
+            self._events.append(
+                {
+                    "type": "committed",
+                    "seq": delta.seq,
+                    "op": delta.op,
+                    "key": delta.key,
+                    "source": getattr(delta.source, "value", delta.source),
+                    "agent_id": delta.agent_id,
+                    "applied": delta.applied,
+                    "ts": timestamp(),
+                }
+            )
+        self._commits_since_snapshot += 1
+        if self._commits_since_snapshot >= self.snapshot_every_commits:
+            self._compact(candidate)
+
+    def _compact(self, candidate: Blackboard) -> None:
+        """Write a snapshot, mark it in the log, and drop what it subsumes."""
+        if self._wal is None or self._events is None:  # pragma: no cover - guarded by the caller
+            return
+        path = self.persist_snapshot(candidate)
+        marker = {
+            "type": "snapshot",
+            "seq": candidate.seq,
+            "file": path.name,
+            "ts": timestamp(),
+        }
+        self._wal.append(marker)
+        self._events.append(marker)
+        self._wal.truncate_through(candidate.seq)
+        self._commits_since_snapshot = 0

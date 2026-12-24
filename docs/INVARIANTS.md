@@ -1,6 +1,6 @@
 # Invariants
 
-Plato's Engine guarantees the twelve invariants below. Each gives the guarantee, the enforcing code, the effect of violation, and a falsifying test. Line references match the working tree as written; symbol names are authoritative when line numbers drift. Where `docs/ARCHITECTURE.md` disagrees, this file records the code.
+Plato's Engine guarantees the sixteen invariants below. Each gives the guarantee, the enforcing code, the effect of violation, and a falsifying test. Line references match the working tree as written; symbol names are authoritative when line numbers drift. Where `docs/ARCHITECTURE.md` disagrees, this file records the code.
 
 ## I1 — Linearizable commit order
 
@@ -18,7 +18,7 @@ Plato's Engine guarantees the twelve invariants below. Each gives the guarantee,
 
 **Guarantee.** The live board is published only after persistence succeeds; a persistence failure leaves memory unchanged.
 **Enforced at.** `gatekeeper.py:204-206`; the snapshot write is temp file + `fsync` + atomic replace (224-249).
-**Residual risk.** The reverse ordering — disk ahead of memory — is possible: a crash between a successful persist (205) and publish (206) leaves a snapshot with `seq = N+1` while memory shows `N`. That is **not** rolled back or reconciled. There is no write-ahead log and snapshots are not restored on startup; the ordering guarantees only that memory is never ahead of disk.
+**Residual risk.** The reverse ordering — disk ahead of memory — is possible: a crash between a successful persist and publish leaves the disk at `seq = N+1` while memory shows `N`. That is no longer unreconciled: the write-ahead log is written and made durable before the publish (I14), and a restore rebuilds the board from it. The ordering still guarantees only that memory is never ahead of disk.
 
 ## I4 — Snapshot isolation
 
@@ -103,9 +103,28 @@ for `json_schema` response formats varies by provider and model.
 `strict=True`; assert the worker delta schema, whose `value` is free-form
 JSON, is sent with `strict=False` and unchanged.
 
+## I14 — Commit durability
+
+**Guarantee.** A commit is durable once its batch is in the write-ahead log and the log has been made durable. The log is written and `fsync`ed before the live board is published, so a crash before that point leaves the commit undone, and a crash after it leaves a record from which a restore rebuilds the board with the committed value — even though the live board never saw it. A batch is one line, so a crash during the write leaves a partial line and never half a batch.
+**Enforced at.** `platos_engine/gatekeeper.py` (`_persist`: the log append and `fsync`, then the event log, then the compaction; the publish follows in `commit_many`), `platos_engine/persistence.py` (`WriteAheadLog.append`, `restore_board`).
+**Caveats.** The guarantee is per storage directory and per process: the lock is an in-process `RLock`, so two Gatekeepers over one directory are not safe against each other. A power loss that loses the `fsync`ed log loses the commit. A value that Python distinguishes and JSON does not — a tuple — comes back from a restore in its JSON form.
+**Falsify.** `tests/test_persistence.py`: three tests kill a process at a chosen point in the write path (`tests/crash_writer.py`) and assert what survived; the identical-board test restores a board after a supersession and a rejection and compares it field by field.
+
+## I15 — The audit trail carries no values
+
+**Guarantee.** Every refusal emits exactly one event carrying its reason, the operation, the key, the sequence the writer read, and the sequence the board is at, and **no delta value**. The committed events carry the metadata and no value either, so reading the event log does not disclose what a mission holds. The event log is never truncated, so the audit outlives the compaction that discards the write-ahead log's committed records.
+**Enforced at.** `platos_engine/gatekeeper.py` (`_record_rejection`, `_persist`), `platos_engine/persistence.py` (`EventLog`).
+**Falsify.** `tests/test_persistence.py`: a rejection event is asserted to carry the fields and to carry no `value`; the counters are asserted to count by reason; the committed event is asserted to carry no value either.
+
+## I16 — Restore is a load, never a write path
+
+**Guarantee.** A restore reads the persisted state and returns a board. It never commits a delta, never appends a history entry, and never contacts an inference service. A restore that cannot trust the persisted state refuses rather than guessing: a log with no readable snapshot is refused, because the mission frame cannot be recovered; a corrupt line is refused; a truncated tail is discarded and reported; a gap stops the replay and is reported.
+**Enforced at.** `platos_engine/persistence.py` (`restore_board`, `RestoreError`, `RestoreReport`), `platos_engine/cli.py` (`build_runtime` restores at startup and reports what it did).
+**Falsify.** `tests/test_persistence.py`: the corrupt-line and missing-snapshot tests assert a refusal; the truncated-tail and gap tests assert a report.
+
 ## What is NOT guaranteed
 
-- **Durability across power loss.** Persistence is an atomic file replace with `fsync`, not a write-ahead log; snapshots are not restored on startup, so a crash may lose a delta or leave the snapshot ahead of memory (I3).
+- **Durability across power loss.** The write-ahead log is `fsync`ed before the live board is published (I14), so a process that dies keeps its commits and a restore rebuilds the board. A power loss that loses the `fsync`ed log loses them, the log is not replicated, and two writers over one directory are unguarded.
 - **Linearizability for lock-bypassing readers.** A holder of the `Blackboard` reference can read `board.facts` without the lock; only `snapshot()` is consistent.
 - **Sandbox-escape resistance.** I11 bounds engine behaviour; it does not prove containment of hostile code.
 - **Cache hits or latency.** Prefix reuse depends on the serving stack; no hit rate or latency figure is claimed here.
@@ -119,7 +138,6 @@ Gaps below are outside the four defects fixed in this branch (recency projection
 - **I6 op narrowness** — a test pins that a model cannot supply `source`, `agent_id`, or `expected_seq`, but none asserts that `ModelDelta` rejects `op="record_sim_result"`.
 - **I12 fan-out ordering** — the three conflict policies are pinned, but no test makes two fan-out branches finish in reverse order to show that the committed order follows collection order rather than completion order.
 - **I1 cross-instance ordering** — only single-Gatekeeper concurrency is tested (`tests/test_gatekeeper.py:198`, `tests/test_integrity.py`); two Gatekeepers over one board are untested and unguaranteed.
-- **I3 crash window** — the disk-ahead-of-memory window between persist and publish is not exercised.
 - **I2 byte-identity** — failed batches are checked field by field (`board.seq`, `board.facts`, `board.history`), not by whole-board equality.
 - **I7 totality** — boundary cases are tested (`tests/test_router.py:52`) but not an exhaustive partition over all assessments.
 - **I11 descendant cleanup** — the mock process cannot demonstrate container-side cleanup, so that claim is untestable as written.
@@ -136,3 +154,5 @@ To preserve these invariants, an implementer must:
 6. Keep section dict order equal to update recency, and derive omission counts from the slice that produced the projection.
 7. Never execute generated code outside the configured container; never add a host fallback.
 8. Preserve the reserved mission keys and the frozen mission field.
+9. Keep the write order: the log first, then the event log, then the compaction, then the publish. The log's `fsync` is the commit point.
+10. Keep the event log free of values, and keep it untruncated.

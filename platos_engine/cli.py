@@ -15,6 +15,7 @@ from platos_engine.config import load_config, load_env_file
 from platos_engine.engine import Engine, TurnResult
 from platos_engine.gatekeeper import Gatekeeper
 from platos_engine.inference import OpenAICompatibleClient
+from platos_engine.persistence import RestoreReport, restore_board
 from platos_engine.prompts import PromptFactory
 from platos_engine.recall import RecallHandler
 from platos_engine.router import RouterAssessment, RuleRouter, StructuredRouter
@@ -33,6 +34,7 @@ class Runtime:
     engine: Engine
     local_client: OpenAICompatibleClient
     cloud_client: OpenAICompatibleClient | None
+    restore_report: RestoreReport | None = None
 
     async def aclose(self) -> None:
         await self.engine.wait_idle()
@@ -66,15 +68,30 @@ def build_runtime(
         temperature=float(local_cfg.get("temperature", 0.4)),
         prefer_strict_schema=bool(local_cfg.get("prefer_strict_schema", True)),
     )
+    max_history_deltas = int(board_cfg.get("max_history_deltas", 25))
+    storage_dir = Path(board_cfg["storage_dir"]) if board_cfg.get("persistence") else None
     board = Blackboard(mission=MissionFrame(goal=goal))
+    restore_report: RestoreReport | None = None
+    if storage_dir is not None:
+        # Persistence is a load as well as a write: a board that was left
+        # behind by an earlier run is restored, and a run that finds nothing
+        # persisted starts a mission and records it.
+        board, restore_report = restore_board(
+            storage_dir,
+            goal=goal,
+            max_history_deltas=max_history_deltas,
+        )
+        for note in restore_report.discarded + restore_report.gaps + restore_report.warnings:
+            warnings.warn(note, stacklevel=2)
     gatekeeper = Gatekeeper(
         enforce_goal_immutability=bool(gatekeeper_cfg.get("enforce_goal_immutability", True)),
         reject_prose_transcripts=bool(gatekeeper_cfg.get("reject_prose_transcripts", True)),
         max_delta_bytes=int(gatekeeper_cfg.get("max_delta_bytes", 4096)),
-        max_history_deltas=int(board_cfg.get("max_history_deltas", 25)),
-        storage_dir=Path(board_cfg["storage_dir"]) if board_cfg.get("persist_snapshots") else None,
+        max_history_deltas=max_history_deltas,
+        storage_dir=storage_dir,
         require_expected_seq=bool(gatekeeper_cfg.get("require_expected_seq", True)),
         conflict_policy=gatekeeper_cfg.get("conflict_policy", "last_write_wins"),
+        snapshot_every_commits=int(board_cfg.get("snapshot_every_commits", 10)),
     )
     router_arguments = {
         "confidence_threshold": float(router_cfg.get("confidence_threshold", 0.72)),
@@ -138,7 +155,12 @@ def build_runtime(
         on_result=on_result,
         routes=registry,
     )
-    return Runtime(engine=engine, local_client=local_client, cloud_client=cloud_client)
+    return Runtime(
+        engine=engine,
+        local_client=local_client,
+        cloud_client=cloud_client,
+        restore_report=restore_report,
+    )
 
 
 def _build_route_registry(

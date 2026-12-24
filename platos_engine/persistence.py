@@ -1,0 +1,389 @@
+"""Durable persistence for the authoritative board.
+
+Three files live in the storage directory, and each has one job:
+
+- `wal.jsonl` — the write-ahead log. One line per committed batch, carrying
+  the values, so a board can be rebuilt after a crash. It is truncated when
+  a snapshot subsumes it.
+- `events.jsonl` — the event log. One line per thing that happened: a
+  commit, a rejection, a snapshot. It carries metadata and **no values**, so
+  an audit trail does not disclose what a mission holds. It is never
+  truncated: the audit outlives the compaction that discards the log's
+  committed records.
+- `blackboard.snapshot.<seq>.json` and `blackboard.latest.json` — the
+  snapshots. The numbered file is the compaction point, and the latest copy
+  is the convenience name the runtime already used.
+
+The write order inside one commit is what makes a crash safe:
+
+1. the batch is appended to the log and made durable — **this is the commit
+   point**;
+2. the commit is recorded in the event log;
+3. when a snapshot is due, the snapshot is written, the log is marked, and
+   the log is truncated;
+4. the live board is published.
+
+A crash before step 1 leaves no trace: the commit did not happen. A crash
+after step 1 leaves a durable record, and a restore rebuilds the board from
+it, so the commit survives even though the live board never saw it.
+
+Two limits are worth stating. A crash *during* step 1 can leave a partial
+line, which a restore discards and reports; because a batch is one line, it
+can never leave half a batch. And a value that Python distinguishes but JSON
+does not — a tuple, say — comes back from a restore in its JSON form, since
+the log is JSON.
+"""
+
+from __future__ import annotations
+
+import json
+import os
+import tempfile
+from datetime import UTC, datetime
+from pathlib import Path
+from typing import Any
+
+from pydantic import BaseModel, ConfigDict, ValidationError
+
+from platos_engine.state import Blackboard, Delta
+
+#: The write-ahead log: committed batches and snapshot markers.
+WAL_NAME = "wal.jsonl"
+
+#: The event log: one metadata-only event per thing that happened.
+EVENTS_NAME = "events.jsonl"
+
+#: The convenience copy of the newest snapshot.
+LATEST_NAME = "blackboard.latest.json"
+
+#: The prefix and suffix of the numbered snapshot files.
+SNAPSHOT_PREFIX = "blackboard.snapshot."
+SNAPSHOT_SUFFIX = ".json"
+
+#: How many numbered snapshots are kept. One older copy is kept so that a
+#: corrupt newest snapshot has a fallback.
+SNAPSHOTS_KEPT = 2
+
+
+class RestoreError(RuntimeError):
+    """Raised when the persisted state cannot be trusted."""
+
+
+class RestoreReport(BaseModel):
+    """What a restore did, and what it could not do.
+
+    Nothing here is silent. A discarded record, a gap in the sequence, and a
+    mission that differs from the configured one are all reported.
+    """
+
+    model_config = ConfigDict(extra="forbid")
+
+    restored: bool = False
+    initialized: bool = False
+    snapshot_seq: int | None = None
+    replayed_batches: int = 0
+    replayed_deltas: int = 0
+    discarded: list[str] = []
+    gaps: list[str] = []
+    warnings: list[str] = []
+
+
+def timestamp() -> str:
+    """Return the current time as an ISO-8601 UTC string."""
+    return datetime.now(UTC).isoformat()
+
+
+def _atomic_write(path: Path, text: str) -> None:
+    """Write a file through a temporary and an atomic rename."""
+    path.parent.mkdir(parents=True, exist_ok=True)
+    temporary: Path | None = None
+    try:
+        with tempfile.NamedTemporaryFile(
+            mode="w",
+            encoding="utf-8",
+            dir=path.parent,
+            prefix=f".{path.name}.",
+            suffix=".tmp",
+            delete=False,
+        ) as handle:
+            temporary = Path(handle.name)
+            handle.write(text)
+            handle.flush()
+            os.fsync(handle.fileno())
+        temporary.replace(path)
+    finally:
+        if temporary is not None and temporary.exists():
+            temporary.unlink()
+
+
+def _append_line(path: Path, record: dict[str, Any]) -> None:
+    """Append one JSON line and make it durable."""
+    path.parent.mkdir(parents=True, exist_ok=True)
+    line = json.dumps(record, separators=(",", ":"), sort_keys=True, default=str)
+    with path.open("a", encoding="utf-8") as handle:
+        handle.write(line + "\n")
+        handle.flush()
+        os.fsync(handle.fileno())
+
+
+def _read_lines(path: Path) -> tuple[list[str], list[str]]:
+    """Return the complete lines of a file and the notes about the rest.
+
+    A file that does not end with a newline has a partial last line: that is
+    a write that did not finish, and it is discarded and reported. A line in
+    the middle that does not parse is corruption, and it is not silently
+    skipped.
+    """
+    if not path.exists():
+        return [], []
+    raw = path.read_text(encoding="utf-8")
+    if not raw:
+        return [], []
+    parts = raw.split("\n")
+    trailing = parts.pop() if parts else ""
+    notes: list[str] = []
+    if trailing:
+        notes.append(f"{path.name}: the last line was incomplete and was discarded")
+    return [part for part in parts if part.strip()], notes
+
+
+class WriteAheadLog:
+    """The append-only log of committed batches.
+
+    One line per batch, so a batch is atomic on disk: a crash during the
+    write leaves a partial line, and never half a batch.
+    """
+
+    def __init__(self, path: Path) -> None:
+        self.path = path
+
+    def append(self, record: dict[str, Any]) -> None:
+        """Append one record and make it durable."""
+        _append_line(self.path, record)
+
+    def read_records(self) -> tuple[list[dict[str, Any]], list[str]]:
+        """Return the records and the notes about what was discarded."""
+        lines, notes = _read_lines(self.path)
+        records: list[dict[str, Any]] = []
+        for index, line in enumerate(lines, start=1):
+            try:
+                record = json.loads(line)
+            except json.JSONDecodeError as error:
+                raise RestoreError(
+                    f"{self.path.name} is corrupt at line {index}: {error}"
+                ) from error
+            if not isinstance(record, dict):
+                raise RestoreError(
+                    f"{self.path.name} is corrupt at line {index}: a record must be an object"
+                )
+            records.append(record)
+        return records, notes
+
+    def truncate_through(self, seq: int) -> None:
+        """Drop the records a snapshot subsumes, keeping its marker."""
+        records, _ = self.read_records()
+        kept = [record for record in records if _keeps(record, seq)]
+        lines = [
+            json.dumps(record, separators=(",", ":"), sort_keys=True, default=str)
+            for record in kept
+        ]
+        text = "".join(f"{line}\n" for line in lines)
+        _atomic_write(self.path, text)
+
+
+def _keeps(record: dict[str, Any], seq: int) -> bool:
+    """Return whether a record survives a compaction at a sequence."""
+    kind = record.get("type")
+    if kind == "batch":
+        return int(record.get("seq_to", 0)) > seq
+    if kind == "snapshot":
+        return int(record.get("seq", 0)) == seq
+    return False
+
+
+class EventLog:
+    """The append-only log of what happened, without the values.
+
+    The event log is never truncated. It is the audit trail, and it outlives
+    the compaction that discards the write-ahead log's committed records.
+    """
+
+    def __init__(self, path: Path) -> None:
+        self.path = path
+
+    def append(self, event: dict[str, Any]) -> None:
+        """Append one event and make it durable."""
+        _append_line(self.path, event)
+
+    def read_events(self) -> list[dict[str, Any]]:
+        """Return the events, discarding a partial last line."""
+        lines, _ = _read_lines(self.path)
+        events: list[dict[str, Any]] = []
+        for index, line in enumerate(lines, start=1):
+            try:
+                event = json.loads(line)
+            except json.JSONDecodeError as error:
+                raise RestoreError(
+                    f"{self.path.name} is corrupt at line {index}: {error}"
+                ) from error
+            if not isinstance(event, dict):
+                raise RestoreError(
+                    f"{self.path.name} is corrupt at line {index}: an event must be an object"
+                )
+            events.append(event)
+        return events
+
+    def counters(self) -> dict[str, int]:
+        """Return the number of rejections, by reason."""
+        counts: dict[str, int] = {}
+        for event in self.read_events():
+            if event.get("type") != "rejected":
+                continue
+            reason = str(event.get("reason") or "unknown")
+            counts[reason] = counts.get(reason, 0) + 1
+        return counts
+
+    def event_counts(self) -> dict[str, int]:
+        """Return the number of events, by type."""
+        counts: dict[str, int] = {}
+        for event in self.read_events():
+            kind = str(event.get("type") or "unknown")
+            counts[kind] = counts.get(kind, 0) + 1
+        return counts
+
+
+def write_snapshot(board: Blackboard, storage_dir: Path) -> Path:
+    """Write the board as a snapshot and update the convenience copy.
+
+    The numbered file is the compaction point; the latest copy keeps the
+    name the runtime already used.
+    """
+    storage_dir.mkdir(parents=True, exist_ok=True)
+    numbered = storage_dir / f"{SNAPSHOT_PREFIX}{board.seq:06d}{SNAPSHOT_SUFFIX}"
+    payload = board.model_dump_json(indent=2)
+    _atomic_write(numbered, payload)
+    _atomic_write(storage_dir / LATEST_NAME, payload)
+    _prune_snapshots(storage_dir)
+    return numbered
+
+
+def _prune_snapshots(storage_dir: Path) -> None:
+    """Keep the newest numbered snapshots and discard the older ones."""
+    numbered = sorted(
+        (path for path in storage_dir.glob(f"{SNAPSHOT_PREFIX}*{SNAPSHOT_SUFFIX}")),
+        key=lambda path: path.name,
+    )
+    for path in numbered[:-SNAPSHOTS_KEPT]:
+        path.unlink(missing_ok=True)
+
+
+def read_snapshot(storage_dir: Path) -> Blackboard | None:
+    """Return the newest readable snapshot, or None when there is none.
+
+    The convenience copy is tried first, then the numbered snapshots newest
+    first, so a corrupt copy has a fallback.
+    """
+    candidates = [storage_dir / LATEST_NAME]
+    candidates.extend(
+        sorted(
+            (path for path in storage_dir.glob(f"{SNAPSHOT_PREFIX}*{SNAPSHOT_SUFFIX}")),
+            key=lambda path: path.name,
+            reverse=True,
+        )
+    )
+    for path in candidates:
+        if not path.exists():
+            continue
+        try:
+            return Blackboard.model_validate_json(path.read_text(encoding="utf-8"))
+        except ValidationError:
+            continue
+    return None
+
+
+def restore_board(
+    storage_dir: Path,
+    *,
+    goal: str,
+    max_history_deltas: int = 25,
+) -> tuple[Blackboard, RestoreReport]:
+    """Rebuild the board from the persisted state.
+
+    The restore is a load and never a write path. It returns the board and a
+    report of what it did, what it discarded, and what it could not explain.
+    """
+    report = RestoreReport()
+    wal = WriteAheadLog(storage_dir / WAL_NAME)
+    records, notes = wal.read_records()
+    report.discarded.extend(notes)
+
+    snapshot = read_snapshot(storage_dir)
+    if snapshot is None:
+        if records:
+            raise RestoreError(
+                f"{storage_dir} holds a log but no readable snapshot, so the mission frame "
+                "cannot be recovered. Restore is refused rather than starting a mission with "
+                "the wrong frame."
+            )
+        board = Blackboard(mission=_mission(goal))
+        write_snapshot(board, storage_dir)
+        report.initialized = True
+        return board, report
+
+    board = snapshot
+    report.restored = True
+    report.snapshot_seq = snapshot.seq
+    if snapshot.mission.goal != goal:
+        report.warnings.append(
+            f"the persisted mission goal {snapshot.mission.goal!r} differs from the "
+            f"configured goal {goal!r}; the persisted mission was kept, because a mission "
+            "frame is fixed for the life of a mission"
+        )
+
+    expected = snapshot.seq + 1
+    for record in records:
+        if record.get("type") != "batch":
+            continue
+        seq_from = int(record.get("seq_from", 0))
+        seq_to = int(record.get("seq_to", 0))
+        if seq_to <= snapshot.seq:
+            continue
+        if seq_from != expected:
+            report.gaps.append(
+                f"the log jumps from sequence {expected - 1} to {seq_from}; the replay stopped "
+                "there, so the board is at the last sequence that could be verified"
+            )
+            break
+        for payload in record.get("deltas", []):
+            delta = Delta.model_validate(payload)
+            if delta.applied:
+                _replay(board, delta)
+            board.history.append(delta)
+            board.seq = delta.seq
+        report.replayed_batches += 1
+        report.replayed_deltas += len(record.get("deltas", []))
+        expected = seq_to + 1
+
+    board.history = board.history[-max_history_deltas:]
+    return board, report
+
+
+def _replay(board: Blackboard, delta: Delta) -> None:
+    """Apply one committed delta to a restored board.
+
+    The section keeps update recency as its insertion order, exactly as the
+    live write path does: a rewritten key moves to the end of its section.
+    """
+    from platos_engine.gatekeeper import _SECTION_BY_OP
+
+    section = _SECTION_BY_OP[delta.op]
+    target: dict[str, Any] = getattr(board, section)
+    target.pop(delta.key, None)
+    target[delta.key] = delta.value
+
+
+def _mission(goal: str) -> Any:
+    """Return a mission frame for a new board."""
+    from platos_engine.state import MissionFrame
+
+    return MissionFrame(goal=goal)

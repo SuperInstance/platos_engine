@@ -167,7 +167,9 @@ def test_history_is_bounded(board: Blackboard, make_proposal) -> None:
 def test_snapshot_persistence_uses_current_committed_state(
     board: Blackboard, make_proposal, tmp_path: Path
 ) -> None:
-    gatekeeper = Gatekeeper(storage_dir=tmp_path)
+    # A snapshot is the compaction point, so this gatekeeper writes one on
+    # every commit.
+    gatekeeper = Gatekeeper(storage_dir=tmp_path, snapshot_every_commits=1)
     gatekeeper.commit(board, make_proposal("persisted", {"ok": True}))
     path = tmp_path / "blackboard.latest.json"
     saved = json.loads(path.read_text(encoding="utf-8"))
@@ -184,10 +186,12 @@ def test_persistence_failure_leaves_live_board_unchanged(
 ) -> None:
     gatekeeper = Gatekeeper(storage_dir=tmp_path)
 
-    def fail(_: Blackboard) -> Path:
+    def fail(_: dict[str, object]) -> None:
         raise OSError("disk full")
 
-    monkeypatch.setattr(gatekeeper, "persist_snapshot", fail)
+    # The write-ahead log is the commit point, so that is where a storage
+    # failure has to leave the live board untouched.
+    monkeypatch.setattr(gatekeeper._wal, "append", fail)
     with pytest.raises(OSError, match="disk full"):
         gatekeeper.commit(board, make_proposal("not-committed"))
     assert board.seq == 0

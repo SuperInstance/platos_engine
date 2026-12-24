@@ -53,10 +53,12 @@ SGLang RadixAttention can reuse matching prefixes when the serving stack and wor
 3. Deep-copy the board into a candidate.
 4. Apply proposals in order with consecutive sequence numbers.
 5. Trim history to the configured bound.
-6. Persist the candidate, if configured.
+6. Make the batch durable, if persistence is configured: append it to the
+   write-ahead log and `fsync` it, record it in the event log, and, when a
+   snapshot is due, write the snapshot, mark the log, and truncate the log.
 7. Publish candidate fields to the live board.
 
-Validation, storage, or stale-sequence failure therefore leaves the live board unchanged. Snapshot persistence writes and `fsync`s a temporary file in the destination directory before replacement. This is atomic replacement, not a claim about every possible power-loss durability scenario.
+Validation, storage, or stale-sequence failure therefore leaves the live board unchanged. The write-ahead log is written before the publish, so `fsync`ing it is the commit point: a process that dies before it leaves the commit undone, and a process that dies after it leaves a record a restore rebuilds from. A snapshot is written through a temporary file that is `fsync`ed before an atomic replacement. This is durability against a process crash, not a claim about every possible power-loss scenario, and not a claim that two writers over one directory are safe.
 
 Async commit methods run the synchronous critical section in a worker thread so filesystem operations do not block the event loop. The lock also protects snapshots and concurrent synchronous callers.
 
@@ -217,7 +219,7 @@ model request, cloud call, cache hit, latency, or deployment.
   reports an error and commits nothing.
 - Successful fan-out deltas can target the same key; the configured conflict
   policy and the proposal order determine the final value.
-- Snapshots are not restored on startup.
+- A board is restored on startup when persistence is configured, but the restore is local: it is not replicated, it does not make two writers over one directory safe, and it refuses rather than guess when the persisted state cannot be trusted.
 - Provider JSON Schema capabilities must be validated per provider and model.
 - The prefix a provider can reuse is the mission frame plus any part of the
   state projection that has not changed. Because the projection reports the
