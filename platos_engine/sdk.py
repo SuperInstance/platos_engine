@@ -20,7 +20,11 @@ front-end authenticated.
 from __future__ import annotations
 
 import asyncio
+import hashlib
 import json
+from collections import deque
+from dataclasses import dataclass
+from functools import partial
 from typing import Any
 
 from pydantic import ValidationError
@@ -28,6 +32,7 @@ from pydantic import ValidationError
 from platos_engine.engine import Engine, TurnHandle
 from platos_engine.errors import (
     ErrorKind,
+    IdempotencyConflictError,
     PersistenceFailure,
     TurnError,
     classify_error,
@@ -54,6 +59,65 @@ _SECTION_KEYS = ("facts", "sim_results", "open_questions", "notes")
 #: is bounded rather than allowed to grow for the life of a server.
 _IDEMPOTENT_CACHE_LIMIT = 64
 
+#: How many turns are remembered. A turn that is still running is never
+#: forgotten: the engine holds it until it completes, so forgetting it
+#: would make the outcome unreadable while its writes still land on the
+#: board.
+_TURN_REGISTRY_LIMIT = 256
+
+#: How many forgotten turn ids are remembered, so that a turn that was
+#: forgotten can be told from one that never existed.
+_EXPIRED_TURN_LIMIT = 256
+
+
+@dataclass(frozen=True)
+class _IdempotentEntry:
+    """What an idempotency key is bound to, and the answer it was given."""
+
+    fingerprint: str
+    response: SubmitTurnResponse
+
+
+@dataclass(frozen=True)
+class _InFlight:
+    """A key that is being acted on right now.
+
+    The task is the turn's submission. A caller that arrives while it is
+    running waits for it rather than starting a second turn.
+    """
+
+    fingerprint: str
+    task: asyncio.Task[SubmitTurnResponse]
+
+
+def _fingerprint(text: str, agent_id: str | None) -> str:
+    """Return the digest of the request an idempotency key is bound to.
+
+    A key names a request, so the same key under a different request is a
+    conflict rather than a replay. The digest is of the request — the
+    text and the agent that sent it — and not of the key, because the key
+    is what is being looked up.
+    """
+    canonical = json.dumps(
+        {"v": PROTOCOL_VERSION, "agent_id": agent_id, "text": text},
+        sort_keys=True,
+        separators=(",", ":"),
+        ensure_ascii=False,
+    )
+    return hashlib.sha256(canonical.encode("utf-8")).hexdigest()
+
+
+def _submission(handle: TurnHandle) -> SubmitTurnResponse:
+    """Return the wire answer for a turn that has just started."""
+    return SubmitTurnResponse(
+        turn_id=handle.turn_id,
+        status="running",
+        action=handle.decision.action,
+        rule=handle.decision.rule,
+        base_seq=handle.decision.base_seq,
+        filler_phrase=handle.filler_phrase,
+    )
+
 
 def _to_wire(error: TurnError) -> WireError:
     """Convert a core turn error into its wire form."""
@@ -72,6 +136,7 @@ def _wire_code(kind: ErrorKind) -> ErrorCode:
         ErrorKind.STALE_SEQ: ErrorCode.STALE_SEQ,
         ErrorKind.VALIDATION_REJECTED: ErrorCode.VALIDATION_REJECTED,
         ErrorKind.CONFLICT: ErrorCode.CONFLICT,
+        ErrorKind.IDEMPOTENCY_CONFLICT: ErrorCode.IDEMPOTENCY_CONFLICT,
         ErrorKind.ROUTE_UNAVAILABLE: ErrorCode.ROUTE_UNAVAILABLE,
         ErrorKind.INFERENCE_FAILED: ErrorCode.INFERENCE_FAILED,
         ErrorKind.TRANSPORT_FAILED: ErrorCode.TRANSPORT_FAILED,
@@ -100,8 +165,11 @@ class PlatoSDK:
         self.board = board
         self.session_id = session_id
         self._turns: dict[str, TurnHandle] = {}
-        self._idempotent: dict[str, SubmitTurnResponse] = {}
-        self._idempotent_order: list[str] = []
+        self._turn_order: list[str] = []
+        self._expired_turns: deque[str] = deque(maxlen=_EXPIRED_TURN_LIMIT)
+        self._idempotent: dict[str, _IdempotentEntry] = {}
+        self._in_flight: dict[str, asyncio.Task[SubmitTurnResponse]] = {}
+        self._owners: set[asyncio.Task[SubmitTurnResponse]] = set()
 
     async def submit_turn(
         self,
@@ -110,28 +178,109 @@ class PlatoSDK:
         agent_id: str | None = None,
         idempotency_key: str | None = None,
     ) -> SubmitTurnResponse:
-        """Start a turn and return immediately with its identity and decision."""
-        if idempotency_key is not None:
-            existing = self._idempotent.get(idempotency_key)
-            if existing is not None:
-                return existing
+        """Start a turn and return immediately with its identity and decision.
+
+        A repeated key returns the same turn, whether the repeat arrives
+        after the first call finished or while it is still running: the
+        second caller waits for the first rather than starting a second
+        turn.
+
+        A repeated key under a *different* request is refused. The key
+        names the request, so this is a different request that happens to
+        carry the same name, and answering it with the first turn's
+        identity would hide the difference.
+
+        A key that is blank is no key at all: it is not remembered, and it
+        does not bind a request.
+        """
+        key = idempotency_key.strip() if idempotency_key is not None else ""
+        if not key:
+            handle = await self.engine.start_turn(text)
+            self._remember_turn(handle)
+            return _submission(handle)
+
+        fingerprint = _fingerprint(text, agent_id)
+        settled = self._idempotent.get(key)
+        if settled is not None:
+            if settled.fingerprint != fingerprint:
+                raise IdempotencyConflictError(key)
+            return settled.response
+
+        in_flight = self._in_flight.get(key)
+        if in_flight is not None:
+            if in_flight.fingerprint != fingerprint:
+                raise IdempotencyConflictError(key)
+            return await asyncio.shield(in_flight.task)
+
+        # The key is taken before anything is awaited, so a caller that
+        # arrives now waits for this one instead of starting a second
+        # turn. The turn is started in its own task, so a caller that
+        # gives up does not cancel the turn the other callers are waiting
+        # for.
+        task = asyncio.create_task(self._submit_once(text, key, fingerprint))
+        self._in_flight[key] = _InFlight(fingerprint, task)
+        self._owners.add(task)
+        task.add_done_callback(partial(self._submit_finished, key=key))
+        return await asyncio.shield(task)
+
+    async def _submit_once(
+        self,
+        text: str,
+        key: str,
+        fingerprint: str,
+    ) -> SubmitTurnResponse:
+        """Start one turn, and record what the key was given."""
         handle = await self.engine.start_turn(text)
-        self._turns[handle.turn_id] = handle
-        response = SubmitTurnResponse(
-            turn_id=handle.turn_id,
-            status="running",
-            action=handle.decision.action,
-            rule=handle.decision.rule,
-            base_seq=handle.decision.base_seq,
-            filler_phrase=handle.filler_phrase,
-        )
-        if idempotency_key is not None:
-            self._idempotent[idempotency_key] = response
-            self._idempotent_order.append(idempotency_key)
-            while len(self._idempotent_order) > _IDEMPOTENT_CACHE_LIMIT:
-                evicted = self._idempotent_order.pop(0)
-                self._idempotent.pop(evicted, None)
+        self._remember_turn(handle)
+        response = _submission(handle)
+        self._idempotent[key] = _IdempotentEntry(fingerprint, response)
+        self._trim_idempotent_cache()
         return response
+
+    def _submit_finished(self, task: asyncio.Task[SubmitTurnResponse], *, key: str) -> None:
+        """Release the key, and make sure a failure is not reported twice."""
+        self._owners.discard(task)
+        entry = self._in_flight.get(key)
+        if entry is not None and entry.task is task:
+            del self._in_flight[key]
+        if not task.cancelled():
+            # The failure is delivered to the callers that await the task.
+            # Reading it here keeps a failure nobody awaited from being
+            # reported as an unhandled task exception.
+            task.exception()
+
+    def _trim_idempotent_cache(self) -> None:
+        """Forget the oldest keys, so the cache does not grow for the life of a server."""
+        while len(self._idempotent) > _IDEMPOTENT_CACHE_LIMIT:
+            oldest = next(iter(self._idempotent))
+            del self._idempotent[oldest]
+
+    def _remember_turn(self, handle: TurnHandle) -> None:
+        """Keep the handle, so the turn's outcome can be collected later."""
+        self._turns[handle.turn_id] = handle
+        self._turn_order.append(handle.turn_id)
+        self._forget_settled_turns()
+
+    def _forget_settled_turns(self) -> None:
+        """Forget the oldest settled turns, and remember that they were forgotten.
+
+        A turn that is still running is never forgotten. The engine holds
+        it until it completes, so forgetting it would make the outcome
+        unreadable while its writes still land on the board.
+        """
+        while len(self._turns) > _TURN_REGISTRY_LIMIT:
+            for index, turn_id in enumerate(self._turn_order):
+                handle = self._turns.get(turn_id)
+                if handle is None:
+                    self._turn_order.pop(index)
+                    continue
+                if handle.task.done():
+                    self._turn_order.pop(index)
+                    del self._turns[turn_id]
+                    self._expired_turns.append(turn_id)
+                    break
+            else:
+                return
 
     def read_state(self) -> ReadStateResponse:
         """Read the whole authoritative board, not the bounded projection."""
@@ -300,22 +449,15 @@ class PlatoSDK:
                 )
 
     async def read_turn(self, turn_id: str) -> ReadTurnResponse:
-        """Collect the settled outcome of a turn started through this facade."""
+        """Collect the settled outcome of a turn started through this facade.
+
+        The wait is shielded: a caller that gives up does not cancel the
+        turn, because the turn's writes still land on the board.
+        """
         handle = self._turns.get(turn_id)
         if handle is None:
-            return ReadTurnResponse(
-                turn_id=turn_id,
-                status="unknown",
-                final_seq=self.board.seq,
-                errors=[
-                    WireError(
-                        code=ErrorCode.NOT_FOUND,
-                        retryable=Retryability.TERMINAL,
-                        message=f"no turn with id '{turn_id}' is known to this session",
-                    )
-                ],
-            )
-        result = await handle.task
+            return self._missing_turn(turn_id)
+        result = await asyncio.shield(handle.task)
         return ReadTurnResponse(
             turn_id=turn_id,
             status="completed" if not result.errors else "failed",
@@ -324,6 +466,43 @@ class PlatoSDK:
             errors=[_to_wire(error) for error in result.errors],
             warnings=list(result.warnings),
             final_seq=self.board.seq,
+        )
+
+    def _missing_turn(self, turn_id: str) -> ReadTurnResponse:
+        """Answer for a turn this facade does not hold.
+
+        A turn that was forgotten is told apart from one that never
+        existed: the first was real, and its outcome is simply no longer
+        available.
+        """
+        if turn_id in self._expired_turns:
+            return ReadTurnResponse(
+                turn_id=turn_id,
+                status="expired",
+                final_seq=self.board.seq,
+                errors=[
+                    WireError(
+                        code=ErrorCode.NOT_FOUND,
+                        retryable=Retryability.TERMINAL,
+                        message=(
+                            f"the turn with id '{turn_id}' was collected and forgotten, so its "
+                            "outcome is no longer available"
+                        ),
+                        details={"reason": "expired"},
+                    )
+                ],
+            )
+        return ReadTurnResponse(
+            turn_id=turn_id,
+            status="unknown",
+            final_seq=self.board.seq,
+            errors=[
+                WireError(
+                    code=ErrorCode.NOT_FOUND,
+                    retryable=Retryability.TERMINAL,
+                    message=f"no turn with id '{turn_id}' is known to this session",
+                )
+            ],
         )
 
     def tool_specs(self) -> list[dict[str, Any]]:
@@ -496,7 +675,7 @@ class PlatoSDK:
                     message=str(error),
                 ),
             )
-        except Exception as error:  # pragma: no cover - defensive boundary
+        except Exception as error:
             return _error_envelope(
                 envelope,
                 _to_wire(classify_error(error, current_seq=self.board.seq)),

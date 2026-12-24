@@ -96,12 +96,34 @@ class PersistencePoisoned(PersistenceFailure):
     outcome = CommitOutcome.INDETERMINATE
 
 
+class IdempotencyConflictError(RuntimeError):
+    """An idempotency key was reused for a different request.
+
+    The key names a request, so a second request under the same key is a
+    different request that happens to carry the same name. Answering it
+    with the first turn's identity would hide the difference, so it is
+    refused instead.
+
+    It is not a `ValueError`, because a `ValueError` on the agent
+    boundary means the request was malformed, and this request is
+    well-formed and contradictory.
+    """
+
+    def __init__(self, idempotency_key: str, *, reason: str = "payload_mismatch") -> None:
+        super().__init__(
+            f"the idempotency key {idempotency_key!r} was already used for a different request"
+        )
+        self.idempotency_key = idempotency_key
+        self.reason = reason
+
+
 class ErrorKind(StrEnum):
     """The class of a turn failure."""
 
     STALE_SEQ = "stale_seq"
     VALIDATION_REJECTED = "validation_rejected"
     CONFLICT = "conflict"
+    IDEMPOTENCY_CONFLICT = "idempotency_conflict"
     ROUTE_UNAVAILABLE = "route_unavailable"
     INFERENCE_FAILED = "inference_failed"
     TRANSPORT_FAILED = "transport_failed"
@@ -180,6 +202,17 @@ def classify_error(error: Exception, *, current_seq: int | None = None) -> TurnE
     from platos_engine.inference import InferenceError
 
     text = str(error)
+    if isinstance(error, IdempotencyConflictError):
+        return TurnError(
+            kind=ErrorKind.IDEMPOTENCY_CONFLICT,
+            message=text,
+            retryable=False,
+            current_seq=current_seq,
+            details={
+                "idempotency_key": error.idempotency_key,
+                "reason": error.reason,
+            },
+        )
     if isinstance(error, PersistenceFailure):
         details = _persistence_details(error)
         if isinstance(error, PersistencePoisoned):

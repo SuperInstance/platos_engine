@@ -27,6 +27,7 @@ class ErrorCode(StrEnum):
     SESSION_NOT_FOUND = "session_not_found"
     STALE_SEQ = "stale_seq"
     CONFLICT = "conflict"
+    IDEMPOTENCY_CONFLICT = "idempotency_conflict"
     VALIDATION_REJECTED = "validation_rejected"
     ROUTE_UNAVAILABLE = "route_unavailable"
     INFERENCE_FAILED = "inference_failed"

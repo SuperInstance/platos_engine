@@ -42,6 +42,38 @@ class _Router:
         )
 
 
+class _BarrierRouter:
+    """A router that parks both callers, so the race window is open.
+
+    The point is to hold a second caller between the first caller's cache
+    consult and its cache write. The timeout keeps a correct
+    implementation from hanging: the second caller never reaches the
+    router at all.
+    """
+
+    def __init__(self) -> None:
+        self.barrier = asyncio.Barrier(2)
+        self.calls = 0
+
+    async def route(self, turn: str, board: Blackboard) -> RoutingDecision:
+        self.calls += 1
+        try:
+            await asyncio.wait_for(self.barrier.wait(), 0.25)
+        except (TimeoutError, asyncio.BrokenBarrierError):
+            pass
+        return RoutingDecision(
+            action=RouteAction.LOCAL,
+            assessment=RouterAssessment(
+                confidence=0.9,
+                ambiguity=0.1,
+                quantitative=False,
+                rationale="test router",
+            ),
+            base_seq=board.seq,
+            rule="test_rule",
+        )
+
+
 class _Responder:
     async def respond(self, turn: str, board: Blackboard) -> str:
         return f"answer at seq {board.seq}"
@@ -293,6 +325,33 @@ async def test_a_dispatch_payload_may_carry_the_idempotency_key(board: Blackboar
         )
     )
     assert first.payload["turn_id"] == second.payload["turn_id"]
+
+
+async def test_one_idempotency_key_starts_one_turn_when_the_calls_overlap(
+    board: Blackboard,
+) -> None:
+    """A key used twice at once must not start two turns.
+
+    The two calls miss the cache at the same time, so both would start a
+    turn unless the facade coordinates them. The router holds both callers
+    in the window where the race lives.
+    """
+    router = _BarrierRouter()
+    engine = Engine(
+        board=board,
+        gatekeeper=Gatekeeper(),
+        router=router,
+        responder=_Responder(),
+    )
+    sdk = PlatoSDK(engine=engine, gatekeeper=engine.gatekeeper, board=board)
+
+    first, second = await asyncio.gather(
+        sdk.submit_turn("hello", idempotency_key="k1"),
+        sdk.submit_turn("hello", idempotency_key="k1"),
+    )
+
+    assert router.calls == 1
+    assert first.turn_id == second.turn_id
 
 
 async def test_the_idempotency_cache_is_bounded(board: Blackboard) -> None:
