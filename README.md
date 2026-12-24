@@ -186,6 +186,11 @@ claims the recorded value is correct: its answer carries a verdict
 (`match`, `mismatch`, `absent`, `observed`, `ambiguous`, or `unknown`
 with a reason), the value it observed, and the sections it did not search.
 
+An expectation is JSON, so a text value is quoted:
+`verify thor.power_budget = "65W sustained"`. A value that is not JSON is
+refused rather than read as a string, because the route does not guess what
+was meant — `"250"` and `250` are different values.
+
 ```yaml
 routes:
   recall:
