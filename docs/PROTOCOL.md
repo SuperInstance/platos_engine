@@ -124,7 +124,7 @@ A caller may send exactly these fields (`state.py:56-63`):
 | `evidence_ref` | string | null | ≤ 256 characters |
 | `expected_seq` | integer ≥ 0 | Required by the write path by default (`gatekeeper.py:83`) |
 
-Forbidden: `source` and `agent_id`. Supplying either is rejected with `invalid_request` before the body is parsed (`sdk.py:170-178`); any other unknown field is rejected by `DeltaProposal`'s `extra="forbid"` (`sdk.py:183-192`).
+Forbidden: `source` and `agent_id`. Supplying either is rejected with `invalid_request` before the body is parsed (`sdk.py:170-178`), in both the flat and the nested spelling; any other unknown field is rejected by `DeltaProposal`'s `extra="forbid"` (`sdk.py:183-192`).
 
 The core fills in `source` = `"agent"` (`sdk.py:180`), `agent_id` = the envelope's `agent_id` or `"agent"` when absent (`sdk.py:374`), and on commit `seq`, `applied`, and `committed_at` (`state.py:87-89`).
 

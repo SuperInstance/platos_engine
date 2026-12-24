@@ -5,6 +5,8 @@ from __future__ import annotations
 import argparse
 import asyncio
 import sys
+import warnings
+from collections.abc import Mapping
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
@@ -44,6 +46,7 @@ def build_runtime(
     goal: str,
     rule_router: bool = False,
     on_result: Any = None,
+    routes: Mapping[str, Any] | None = None,
 ) -> Runtime:
     """Construct the live runtime; no requests are made until a turn starts."""
     local_cfg = cfg["local_inference"]
@@ -77,7 +80,7 @@ def build_runtime(
         "ambiguity_threshold": float(router_cfg.get("ambiguity_threshold", 0.65)),
         "require_sim_for_quantitative": bool(router_cfg.get("require_sim_for_quantitative", True)),
     }
-    registry = _build_route_registry(cfg)
+    registry = _build_route_registry(cfg, routes)
     router = (
         RuleRouter(**router_arguments, routes=registry)
         if rule_router
@@ -137,25 +140,42 @@ def build_runtime(
     return Runtime(engine=engine, local_client=local_client, cloud_client=cloud_client)
 
 
-def _build_route_registry(cfg: dict[str, Any]) -> RouteRegistry | None:
-    """Build the route registry from configuration.
+def _build_route_registry(
+    cfg: dict[str, Any],
+    handlers: Mapping[str, Any] | None = None,
+) -> RouteRegistry | None:
+    """Build the route registry from configuration and installed handlers.
 
     Rules are consulted before the built-in precedence. A rule whose route
     is not registered is skipped, so a configuration may name a route that an
     application has not installed.
+
+    A handler is installed in code, by the deployment, and passed here. The
+    configuration selects among the installed handlers and can disable one;
+    it cannot install one, and it imports nothing.
     """
     router_cfg = cfg.get("router", {}) or {}
     routes_cfg = cfg.get("routes", {}) or {}
-    handlers: dict[str, Any] = {}
+    installed: dict[str, Any] = dict(handlers or {})
     for name, handler_cfg in routes_cfg.items():
-        if not isinstance(handler_cfg, dict) or not handler_cfg.get("enabled", False):
+        if not isinstance(handler_cfg, dict):
+            continue
+        if not bool(handler_cfg.get("enabled", True)):
+            installed.pop(name, None)
             continue
         if name == "inspect":
-            handlers[name] = InspectHandler()
+            installed[name] = InspectHandler()
+    for name in routes_cfg:
+        if name not in installed:
+            warnings.warn(
+                f"route {name!r} is named in the configuration but no handler is installed, "
+                "so the rules that select it are skipped",
+                stacklevel=2,
+            )
     rules = router_cfg.get("rules", []) or []
-    if not rules and not handlers:
+    if not rules and not installed:
         return None
-    return build_registry(rules, handlers)
+    return build_registry(rules, installed)
 
 
 def _print_result(result: TurnResult) -> None:

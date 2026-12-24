@@ -140,3 +140,22 @@ async def test_the_client_sends_strict_only_for_compatible_schemas() -> None:
     assert strict_payload["response_format"]["json_schema"]["strict"] is True
     assert loose_payload["response_format"]["json_schema"]["strict"] is False
     assert loose_payload["response_format"]["json_schema"]["schema"] == _Loose.model_json_schema()
+
+
+def test_a_free_form_object_is_not_strict_compatible() -> None:
+    """A schema-valued additionalProperties cannot be expressed in the subset.
+
+    A free-form object carries no enumerable properties, so the scan that
+    looked for them never reached it and the schema went out as a strict
+    request that a provider would refuse.
+    """
+    schema = {
+        "type": "object",
+        "properties": {"bag": {"type": "object", "additionalProperties": {"type": "string"}}},
+        "required": ["bag"],
+        "additionalProperties": False,
+    }
+    problems = strict_problems(schema)
+    assert any("free-form" in problem for problem in problems)
+    prepared, use_strict = prepare_schema(schema)
+    assert use_strict is False

@@ -298,3 +298,33 @@ async def test_the_idempotency_cache_is_bounded(board: Blackboard) -> None:
         await sdk.submit_turn(f"turn {index}", idempotency_key=f"k{index}")
     repeat = await sdk.submit_turn("turn 0", idempotency_key="k0")
     assert repeat.turn_id != first.turn_id, "the earliest key must have been evicted"
+
+
+async def test_a_flat_proposal_carrying_provenance_is_refused(board: Blackboard) -> None:
+    """The flat spelling refused provenance by dropping it.
+
+    The nested spelling refused it, and the specification said both did. The
+    flat spelling filtered the fields out, so a caller that supplied a forged
+    source was told nothing and its proposal committed. It now fails the same
+    way the nested spelling fails.
+    """
+    sdk = make_sdk(board)
+    response = await sdk.dispatch(
+        Envelope(
+            id="m1",
+            kind="request",
+            op="propose_delta",
+            agent_id="peer-1",
+            payload={
+                "op": "set_fact",
+                "key": "k",
+                "value": 1,
+                "expected_seq": 0,
+                "source": "cloud",
+            },
+        )
+    )
+    assert response.kind == "response"
+    assert response.payload["status"] == "rejected"
+    assert response.payload["error"]["code"] == "invalid_request"
+    assert board.facts == {}

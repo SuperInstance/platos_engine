@@ -182,6 +182,16 @@ class RuleRouter:
             quantitative=quantitative,
             rationale="Deterministic keyword assessment for development only.",
         )
+        if self.routes is not None:
+            custom = self.routes.decide(
+                assessment,
+                base_seq=board.seq,
+                confidence_threshold=self.confidence_threshold,
+                ambiguity_threshold=self.ambiguity_threshold,
+                turn=turn,
+            )
+            if custom is not None:
+                return custom
         return decide_route(
             assessment,
             base_seq=board.seq,

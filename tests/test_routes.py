@@ -203,3 +203,119 @@ def test_a_built_in_decision_still_compares_equal_to_its_route_action() -> None:
 def test_an_unregistered_action_is_rejected_by_the_decision_model() -> None:
     with pytest.raises(ValueError):
         RoutingDecision(action="", base_seq=0, rule="x")
+
+
+def test_a_rule_naming_an_uninstalled_route_is_skipped_without_naming_it(board: Blackboard) -> None:
+    """An empty requires field means the rule requires its own action.
+
+    The rule table says a rule whose handler is not registered is skipped.
+    That only held when the operator remembered to repeat the action name in
+    requires, so a rule naming a route nobody installed sent the turn to a
+    handler that did not exist and the turn failed.
+    """
+    registry = RouteRegistry([RouteRule(action="absent", when="prefix", prefix="!x")], {})
+    assert registry.precheck("!x", base_seq=board.seq) is None
+
+
+def test_a_rule_naming_an_uninstalled_route_is_skipped_when_it_decides(board: Blackboard) -> None:
+    registry = RouteRegistry([RouteRule(action="absent", when="always")], {})
+    assessment = RouterAssessment(
+        confidence=0.9, ambiguity=0.1, quantitative=False, rationale="test"
+    )
+    assert (
+        registry.decide(
+            assessment,
+            base_seq=board.seq,
+            confidence_threshold=0.72,
+            ambiguity_threshold=0.65,
+            turn="hello",
+        )
+        is None
+    )
+
+
+def test_a_turn_whose_rule_names_an_uninstalled_route_uses_the_built_in_precedence(
+    board: Blackboard,
+) -> None:
+    registry = RouteRegistry([RouteRule(action="absent", when="prefix", prefix="!x")], {})
+    engine = make_engine(board, registry)
+    result = asyncio.run(engine.process_turn("!x now"))
+    assert result.decision.action == RouteAction.LOCAL
+    assert not result.errors
+    assert result.answer == "default answer"
+
+
+def test_the_confidence_condition_matches_below_the_threshold(board: Blackboard) -> None:
+    """A confidence rule selects the turns the router is least sure about."""
+    registry = RouteRegistry(
+        [RouteRule(action="recorder", when="confidence", threshold=0.5, requires=["recorder"])],
+        {"recorder": _Recorder()},
+    )
+    unsure = RouterAssessment(confidence=0.4, ambiguity=0.1, quantitative=False, rationale="test")
+    sure = RouterAssessment(confidence=0.9, ambiguity=0.1, quantitative=False, rationale="test")
+    assert (
+        registry.decide(
+            unsure,
+            base_seq=board.seq,
+            confidence_threshold=0.72,
+            ambiguity_threshold=0.65,
+            turn="",
+        )
+        is not None
+    )
+    assert (
+        registry.decide(
+            sure,
+            base_seq=board.seq,
+            confidence_threshold=0.72,
+            ambiguity_threshold=0.65,
+            turn="",
+        )
+        is None
+    )
+
+
+def test_the_rule_router_consults_a_custom_rule_that_is_not_a_prefix_rule(
+    board: Blackboard,
+) -> None:
+    """The development router consulted only prefix rules.
+
+    Every other condition was silently ignored under --rule-router, so a
+    deployment debugging with it saw different routing than in production.
+    """
+    registry = RouteRegistry(
+        [RouteRule(action="recorder", when="always", requires=["recorder"])],
+        {"recorder": _Recorder()},
+    )
+    router = RuleRouter(routes=registry)
+    decision = asyncio.run(router.route("hello there", board))
+    assert decision.action == "recorder"
+    assert decision.rule == "custom:always"
+
+
+def test_a_deployment_installs_a_handler_and_the_configuration_selects_it() -> None:
+    """A handler is installed in code; the configuration only selects it."""
+    from platos_engine.cli import _build_route_registry
+
+    class _Installed:
+        name = "installed"
+
+    registry = _build_route_registry(
+        {
+            "router": {"rules": [{"action": "installed", "when": "prefix", "prefix": "!go"}]},
+        },
+        {"installed": _Installed()},
+    )
+    assert registry is not None
+    assert registry.handler("installed") is not None
+    decision = registry.precheck("!go", base_seq=0)
+    assert decision is not None
+    assert decision.action == "installed"
+
+
+def test_a_configuration_naming_an_uninstalled_route_warns_and_does_not_install_it() -> None:
+    from platos_engine.cli import _build_route_registry
+
+    with pytest.warns(UserWarning, match="no handler is installed"):
+        registry = _build_route_registry({"routes": {"absent": {"enabled": True}}}, {})
+    assert registry is None
