@@ -84,6 +84,32 @@ intentional.
 *Fix.* Values now survive the commit path unstringified; unrepresentable values fail
 loudly.
 
+### 2.5 Structured output was incompatible with the advertised default provider
+
+*Found in round 2, by the adversarial reviewer.*
+
+*Symptom.* The client sends `response_format: {"type": "json_schema", "json_schema": {"strict": true, ...}}`
+with a raw pydantic schema. That schema is not a valid strict-mode schema: the
+router assessment omits `simulation_script` from `required` even though it
+is a property, the worker delta's `value` is untyped because it is declared
+`Any`, and the schemas carry validation keywords (`minimum`, `maxLength`,
+`pattern`) that the strict subset does not accept. The default configuration
+points at `api.openai.com/v1` with `gpt-4o`.
+
+*Why it matters.* Every offline test uses `httpx.MockTransport`, which accepts
+any request body, so the incompatibility is invisible to the suite while the
+real cloud route fails at the provider.
+
+*Fix.* The schema is now prepared for the strict subset: all properties are
+required, nullable unions are normalized, unsupported validation keywords are
+stripped and enforced locally instead, and a schema that cannot be expressed
+in the subset is sent with `strict=False` rather than as an invalid strict
+request. The router assessment is strict-compatible; the worker delta is not,
+because a free-form JSON value cannot be expressed in the strict subset at all.
+
+*Evidence boundary.* The rules are structural and covered by tests. They have
+**not** been validated against a live provider endpoint.
+
 ### 2.4 Fail-open freshness hole
 
 `commit_many` skipped the stale-write check whenever `expected_seq` was `None`
@@ -170,7 +196,45 @@ project named `plato-portal`, so the `platos-engine-*` prefix avoids that collis
    per file (`gatekeeper.py:168`) but snapshots are not restored on startup
    (`docs/ARCHITECTURE.md:101`); the tolerance decides WAL vs replicated log vs neither.
 
-## 8. Evidence discipline
+## 8. Round 2 — adversarial review and the agent contract
+
+Two further models ran against the same tree after T1 landed, each with a lens
+the first round did not cover.
+
+**`provider-0c280f/zai-org/GLM-5.3` — adversarial review.** It attacked the
+plan and the T1 implementation itself, and three of its findings were acted on:
+
+1. *The `first_write_wins` policy made the history lie.* A superseded proposal
+   was still appended to history with its own sequence number even though its
+   value never reached the board, so replaying history did not reproduce the
+   board. The committed delta now carries an `applied` flag, and a regression
+   test replays the history to prove the board is reproduced.
+2. *The mission-immutability docstring overclaimed.* Freezing the field blocks
+   attribute assignment, but it is not a capability system: the section
+   dictionaries remain mutable in place and pydantic's `model_copy(update=...)`
+   bypasses field validation. The docstring now says what is actually true.
+3. *The structured-output schema was incompatible with the default provider.*
+   This became defect 2.5 above.
+
+It also disputed two things the first round accepted: that a rules-as-data
+route registry is worth a tranche (precedence-as-code *is* the invariant), and
+that the whole of T6 is worth planning now. Its strongest remaining point is
+that the interactive loop advertises overlapping turns while a racing commit
+loses the turn outright — which is pre-existing fail-closed behaviour, now
+documented explicitly rather than left implicit.
+
+**`provider-0c280f/tencent/Hy4` — the agent-facing contract.** It designed
+the minimal contract an out-of-process agent needs, and identified what the
+current API cannot give one: there is no synchronous facade, `TurnHandle` is a
+Python object that cannot cross a process boundary, the routing decision does
+not carry the thresholds that fired, there is no session identity, there is no
+subscribe operation, `TurnResult.errors` is a tuple of free-form strings, and
+a peer agent has no legitimate write path at all because `DeltaSource` has no
+`agent` member. Its proposed shape is a transport-agnostic envelope, a single
+`dispatch` entry point in the core, and typed errors carrying a code, a
+retryability flag, and the current sequence. That shape is the T2 work.
+
+## 9. Evidence discipline
 
 Standing rule carried forward from `AGENTS.md` and `docs/VALIDATION.md`. A green suite
 proves deterministic Python behavior and packaging **under the tested inputs only**. It is

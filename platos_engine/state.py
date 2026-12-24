@@ -74,22 +74,34 @@ class DeltaProposal(BaseModel):
 
 
 class Delta(DeltaProposal):
-    """A delta accepted by the Gatekeeper."""
+    """A delta accepted by the Gatekeeper.
+
+    `applied` records whether the proposal's value reached the board. A
+    proposal superseded inside a batch under a first-write-wins conflict policy
+    is still recorded in history, because it was genuinely proposed, but its
+    value was not applied. A replay of history must therefore skip deltas whose
+    `applied` flag is false.
+    """
 
     seq: int = Field(ge=1)
+    applied: bool = True
     committed_at: datetime = Field(default_factory=lambda: datetime.now(UTC))
 
 
 class Blackboard(BaseModel):
     """Authoritative state. Workers receive snapshots, not mutable references.
 
-    The mission frame is frozen: it cannot be reassigned after construction,
-    so the only writer of authoritative state remains the Gatekeeper.
+    The mission frame is frozen: ordinary attribute assignment cannot
+    replace it, so the pinned goal cannot be swapped by a holder of the board.
+    That is a boundary on assignment syntax, not a capability system: a caller
+    holding the board can still mutate the section dictionaries in place, and
+    pydantic's `model_copy(update=...)` bypasses field validation entirely.
 
     Each section dictionary keeps *update recency* as its insertion order. The
     Gatekeeper moves a rewritten key to the end of its section, so the bounded
     projection retains the most recently written values rather than the most
-    recently created ones.
+    recently created ones. Any code path that rebuilds a section must preserve
+    that order.
     """
 
     model_config = ConfigDict(extra="forbid", validate_assignment=True)
@@ -143,6 +155,7 @@ class Blackboard(BaseModel):
                         "source": delta.source.value,
                         "op": delta.op,
                         "key": delta.key,
+                        "applied": delta.applied,
                     }
                     for delta in self.history[-delta_limit:]
                 ]

@@ -60,6 +60,39 @@ Validation, storage, or stale-sequence failure therefore leaves the live board u
 
 Async commit methods run the synchronous critical section in a worker thread so filesystem operations do not block the event loop. The lock also protects snapshots and concurrent synchronous callers.
 
+### Freshness fails closed
+
+A proposal must declare the board sequence it was based on. By default the
+Gatekeeper **rejects** a proposal whose `expected_seq` is missing, so
+freshness is enforced by the write path rather than by worker convention.
+Deliberately unconditional writes require `require_expected_seq: false`.
+
+A stale proposal is rejected outright. The engine does **not** rebase it and
+does **not** retry it. A turn whose commit loses a race therefore reports an
+error and commits nothing, which is why the interactive loop can start a second
+turn while a first worker is still running. Rebasing would re-run inference and
+would silently let a worker overwrite state it never read.
+
+### Same-key conflicts inside one batch
+
+Two proposals in one batch that target the same section and key are resolved by
+the configured `conflict_policy`:
+
+| Policy | Surviving value | History |
+| --- | --- | --- |
+| `last_write_wins` (default) | the last proposal in proposal order | every proposal recorded |
+| `first_write_wins` | the first proposal in proposal order | every proposal recorded |
+| `reject` | none — the whole batch is refused | nothing recorded |
+
+The order is always the **proposal order**, never the completion order of
+concurrent workers. Fan-out branches run concurrently, but their results are
+collected in branch order.
+
+A proposal that was superseded under `first_write_wins` is still recorded in
+history, because it was genuinely proposed, but its value did not reach the
+board. Its committed delta carries `applied=False`, so replaying history
+reproduces the board exactly.
+
 ## Validation boundaries
 
 The reducer rejects:
@@ -94,10 +127,37 @@ Branches run concurrently with `asyncio.gather`. Each branch returns at most one
 
 The container must already exist with the expected name and hardening. Docker unavailability is an error, never permission to run the script on the host.
 
+## Structured output
+
+Structured requests carry a JSON Schema. Strict-mode response formats accept
+only a restricted subset of JSON Schema, so `platos_engine/schema.py` prepares
+the schema and decides whether `strict=True` is usable:
+
+- every property must be declared required;
+- every property must have a type the provider can use;
+- objects must declare `additionalProperties: false`;
+- validation keywords the subset omits (`minimum`, `maxLength`, `pattern`,
+  and similar) are stripped from the outgoing schema and continue to be
+  enforced locally by the pydantic model that validates the response.
+
+The router assessment is expressible in the subset and is sent strictly. The
+worker delta schema carries a free-form JSON `value`, which the strict subset
+cannot express, so it is sent without strict mode rather than as an invalid
+strict request. Either way the response is validated locally and a malformed
+or schema-invalid answer fails the turn. These rules are structural and are
+covered by tests; they have **not** been validated against a live provider.
+
 ## Deliberate limitations
 
-- No automatic conflict merge exists for stale worker proposals.
-- Successful fan-out deltas can target the same key; ordered batch semantics determine the final value.
+- No automatic conflict merge exists for stale worker proposals. A losing turn
+  reports an error and commits nothing.
+- Successful fan-out deltas can target the same key; the configured conflict
+  policy and the proposal order determine the final value.
 - Snapshots are not restored on startup.
 - Provider JSON Schema capabilities must be validated per provider and model.
+- The prefix a provider can reuse is the mission frame plus any part of the
+  state projection that has not changed. Because the projection reports the
+  current sequence and recent deltas, a board that changed since the last turn
+  breaks the shared prefix. Equal prompt text makes reuse possible; it does
+  not prove a cache hit.
 - The CLI is text-only. Voice streaming, barge-in, and audio timing remain future work.

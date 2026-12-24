@@ -8,6 +8,8 @@ from typing import Any, TypeVar
 import httpx
 from pydantic import BaseModel, ValidationError
 
+from platos_engine.schema import prepare_schema
+
 ModelT = TypeVar("ModelT", bound=BaseModel)
 
 
@@ -28,6 +30,7 @@ class OpenAICompatibleClient:
         max_tokens: int = 512,
         temperature: float = 0.2,
         client: httpx.AsyncClient | None = None,
+        prefer_strict_schema: bool = True,
     ) -> None:
         if not api_base.startswith(("http://", "https://")):
             raise ValueError("api_base must be an HTTP(S) URL")
@@ -39,6 +42,7 @@ class OpenAICompatibleClient:
         self.timeout_sec = timeout_sec
         self.max_tokens = max_tokens
         self.temperature = temperature
+        self.prefer_strict_schema = prefer_strict_schema
         self._client = client
         self._owns_client = client is None
 
@@ -77,9 +81,17 @@ class OpenAICompatibleClient:
             "temperature": self.temperature if temperature is None else temperature,
         }
         if schema is not None:
+            prepared, use_strict = prepare_schema(
+                schema,
+                prefer_strict=self.prefer_strict_schema,
+            )
             payload["response_format"] = {
                 "type": "json_schema",
-                "json_schema": {"name": schema_name, "strict": True, "schema": schema},
+                "json_schema": {
+                    "name": schema_name,
+                    "strict": use_strict,
+                    "schema": prepared,
+                },
             }
         headers = {"Authorization": f"Bearer {self.api_key}"} if self.api_key else {}
         try:

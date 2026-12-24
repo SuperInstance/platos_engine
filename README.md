@@ -140,11 +140,11 @@ Cloud escalation is disabled by default. Enable it only after reviewing the prov
 
 | Section | Controls |
 | --- | --- |
-| `local_inference` | Endpoint, model, request limits, and state projection characters |
+| `local_inference` | Endpoint, model, request limits, state projection characters, and strict schema preference |
 | `blackboard` | Snapshot directory, persistence, and retained history |
-| `gatekeeper` | Reserved mission keys, transcript rejection, and delta bytes |
+| `gatekeeper` | Reserved mission keys, transcript rejection, delta bytes, freshness requirement, and same-key conflict policy |
 | `router` | Confidence/ambiguity thresholds and simulation precedence |
-| `cloud_escalation` | Optional provider, timeout, and post-route filler |
+| `cloud_escalation` | Optional provider, timeout, strict schema preference, and post-route filler |
 | `fanout` | Role prompts, branch limit, and branch generation settings |
 | `simulation` | Container name, client timeout, script bytes, and output bytes |
 

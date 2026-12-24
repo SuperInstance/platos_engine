@@ -313,7 +313,13 @@ async def test_mocked_end_to_end_router_worker_commit_and_projection(
         projection = json.loads(board.render_state_diff())
         assert projection["facts"]["cloud_evidence"] == {"status": "mocked"}
         assert projection["recent_deltas"] == [
-            {"seq": 1, "source": "cloud", "op": "set_fact", "key": "cloud_evidence"}
+            {
+                "seq": 1,
+                "source": "cloud",
+                "op": "set_fact",
+                "key": "cloud_evidence",
+                "applied": True,
+            }
         ]
         assert len(requests) == 3
         assert all(
