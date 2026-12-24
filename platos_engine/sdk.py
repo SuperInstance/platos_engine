@@ -19,6 +19,7 @@ front-end authenticated.
 
 from __future__ import annotations
 
+import asyncio
 import json
 from typing import Any
 
@@ -37,6 +38,7 @@ from platos_engine.protocol import (
     ReadTurnResponse,
     Retryability,
     SubmitTurnResponse,
+    SubscribeResponse,
     WireError,
 )
 from platos_engine.state import Blackboard, DeltaProposal, DeltaSource
@@ -213,6 +215,71 @@ class PlatoSDK:
             delta=delta.model_dump(mode="json"),
         )
 
+    async def subscribe(
+        self,
+        *,
+        after_seq: int = 0,
+        wait: bool = False,
+        timeout_ms: int = 0,
+        poll_interval_ms: int = 250,
+    ) -> SubscribeResponse:
+        """Wait for the board to advance past a sequence, by polling.
+
+        The core has no push. Nothing calls back when the board changes, and
+        a front-end in another process cannot hold a subscription here. The
+        honest implementation reads the board sequence on an interval, and
+        the answer says which it was.
+
+        A wait is always bounded: a caller that asks to wait has to say for
+        how long, so no call can block forever.
+        """
+        if after_seq < 0:
+            raise ValueError("the sequence to wait past cannot be negative")
+        if poll_interval_ms < 0:
+            raise ValueError("the poll interval cannot be negative")
+        if timeout_ms < 0:
+            raise ValueError("the timeout cannot be negative")
+        if wait and timeout_ms < 1:
+            raise ValueError("a wait needs a timeout of at least one millisecond")
+        if wait and poll_interval_ms < 1:
+            raise ValueError("a wait needs a poll interval of at least one millisecond")
+        if not isinstance(wait, bool):
+            raise ValueError("'wait' must be a boolean")
+
+        seq = self.board.seq
+        if not wait:
+            return SubscribeResponse(
+                seq=seq,
+                from_seq=after_seq,
+                advanced=seq > after_seq,
+                polls=0,
+                timed_out=False,
+            )
+
+        loop = asyncio.get_running_loop()
+        deadline = loop.time() + (timeout_ms / 1000)
+        polls = 0
+        while True:
+            await asyncio.sleep(poll_interval_ms / 1000)
+            polls += 1
+            seq = self.board.seq
+            if seq > after_seq:
+                return SubscribeResponse(
+                    seq=seq,
+                    from_seq=after_seq,
+                    advanced=True,
+                    polls=polls,
+                    timed_out=False,
+                )
+            if loop.time() >= deadline:
+                return SubscribeResponse(
+                    seq=seq,
+                    from_seq=after_seq,
+                    advanced=False,
+                    polls=polls,
+                    timed_out=True,
+                )
+
     async def read_turn(self, turn_id: str) -> ReadTurnResponse:
         """Collect the settled outcome of a turn started through this facade."""
         handle = self._turns.get(turn_id)
@@ -382,6 +449,13 @@ class PlatoSDK:
                     _proposal_from(payload),
                     agent_id=envelope.agent_id or "agent",
                 )
+            elif op == "subscribe":
+                body = await self.subscribe(
+                    after_seq=int(payload.get("after_seq", 0)),
+                    wait=payload.get("wait", False),
+                    timeout_ms=int(payload.get("timeout_ms", 0)),
+                    poll_interval_ms=int(payload.get("poll_interval_ms", 250)),
+                )
             elif op == "read_turn":
                 body = await self.read_turn(str(payload.get("turn_id", "")))
             else:
@@ -393,6 +467,15 @@ class PlatoSDK:
                         message=f"unknown operation '{op}'",
                     ),
                 )
+        except ValueError as error:
+            return _error_envelope(
+                envelope,
+                WireError(
+                    code=ErrorCode.INVALID_REQUEST,
+                    retryable=Retryability.TERMINAL,
+                    message=str(error),
+                ),
+            )
         except Exception as error:  # pragma: no cover - defensive boundary
             return _error_envelope(
                 envelope,

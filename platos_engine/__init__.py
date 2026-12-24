@@ -8,6 +8,7 @@ from platos_engine.protocol import (
     Envelope,
     ErrorCode,
     Retryability,
+    SubscribeResponse,
     WireError,
 )
 from platos_engine.recall import RecallHandler
@@ -42,6 +43,7 @@ __all__ = [
     "Router",
     "RouterAssessment",
     "RoutingDecision",
+    "SubscribeResponse",
     "TurnError",
     "TurnHandle",
     "TurnResult",

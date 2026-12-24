@@ -126,6 +126,26 @@ class ProposeDeltaResponse(BaseModel):
     error: WireError | None = None
 
 
+class SubscribeResponse(BaseModel):
+    """The outcome of one wait for the board to advance.
+
+    The core does not push. There is no callback to register and no
+    subscription to hold, so this is a cursor over the board sequence, read by
+    polling. The source field says so, so a client cannot mistake a poll for
+    a push.
+    """
+
+    model_config = ConfigDict(extra="forbid")
+
+    seq: int
+    from_seq: int
+    advanced: bool
+    timed_out: bool = False
+    polls: int = 0
+    source: Literal["polling"] = "polling"
+    complete: bool = True
+
+
 class ReadTurnResponse(BaseModel):
     """The settled outcome of a turn."""
 
