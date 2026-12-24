@@ -80,7 +80,7 @@ class _Writer:
             answer="written",
         )
 
-    async def report_outcome(self, turn, snapshot, committed, errors):
+    async def report_outcome(self, turn, snapshot, decision, committed, errors):
         self.reported = (committed, errors)
         return json.dumps(
             {

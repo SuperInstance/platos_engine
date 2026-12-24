@@ -77,6 +77,7 @@ class OutcomeReporter(Protocol):
         self,
         turn: str,
         snapshot: Blackboard,
+        decision: RoutingDecision,
         committed: tuple[Delta, ...],
         errors: tuple[TurnError, ...],
     ) -> str | None: ...

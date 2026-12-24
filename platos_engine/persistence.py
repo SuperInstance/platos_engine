@@ -365,7 +365,43 @@ def restore_board(
         expected = seq_to + 1
 
     board.history = board.history[-max_history_deltas:]
+    report.warnings.extend(_audit_gaps(storage_dir, records))
     return board, report
+
+
+def _audit_gaps(storage_dir: Path, records: list[dict[str, Any]]) -> list[str]:
+    """Return the commits the log holds that the event log does not record.
+
+    The write-ahead log is made durable before the event log is written, so
+    a crash between the two leaves a commit the audit trail does not record.
+    The board is still rebuilt from the log; the audit trail cannot be
+    repaired, so the hole is reported.
+    """
+    events = EventLog(storage_dir / EVENTS_NAME)
+    try:
+        recorded = {
+            int(event["seq"])
+            for event in events.read_events()
+            if event.get("type") == "committed" and "seq" in event
+        }
+    except (RestoreError, OSError) as error:
+        return [f"the audit trail could not be read, so it was not checked: {error}"]
+    gaps: list[str] = []
+    for record in records:
+        if record.get("type") != "batch":
+            continue
+        for payload in record.get("deltas", []):
+            seq = payload.get("seq")
+            if seq is None:
+                continue
+            if int(seq) in recorded:
+                continue
+            gaps.append(
+                f"the write-ahead log holds a commit at sequence {seq} that the event log "
+                "does not record; the board was rebuilt from the log, and the audit trail "
+                "has a hole at that sequence"
+            )
+    return gaps
 
 
 def _replay(board: Blackboard, delta: Delta) -> None:

@@ -1,6 +1,6 @@
 # Invariants
 
-Plato's Engine guarantees the seventeen invariants below. Each gives the guarantee, the enforcing code, the effect of violation, and a falsifying test. Line references match the working tree as written; symbol names are authoritative when line numbers drift. Where `docs/ARCHITECTURE.md` disagrees, this file records the code.
+Plato's Engine guarantees the eighteen invariants below. Each gives the guarantee, the enforcing code, the effect of violation, and a falsifying test. Line references match the working tree as written; symbol names are authoritative when line numbers drift. Where `docs/ARCHITECTURE.md` disagrees, this file records the code.
 
 ## I1 — Linearizable commit order
 
@@ -112,9 +112,15 @@ JSON, is sent with `strict=False` and unchanged.
 
 ## I15 — The audit trail carries no values
 
-**Guarantee.** Every refusal emits exactly one event carrying its reason, the operation, the key, the sequence the writer read, and the sequence the board is at, and **no delta value**. The committed events carry the metadata and no value either, so reading the event log does not disclose what a mission holds. The event log is never truncated, so the audit outlives the compaction that discards the write-ahead log's committed records.
+**Guarantee.** Every refusal the Gatekeeper makes emits exactly one event carrying its reason, the operation, the key, the sequence the writer read, and the sequence the board is at, and **no delta value**. The committed events carry the metadata and no value either, so reading the event log does not disclose what a mission holds. The event log is never truncated, so the audit outlives the compaction that discards the write-ahead log's committed records. A route that refuses a malformed request before it proposes anything records no event, because the Gatekeeper never saw a proposal; that refusal is in the turn's answer and its error, and it is not a refusal the Gatekeeper made.
 **Enforced at.** `platos_engine/gatekeeper.py` (`_record_rejection`, `_persist`), `platos_engine/persistence.py` (`EventLog`).
 **Falsify.** `tests/test_persistence.py`: a rejection event is asserted to carry the fields and to carry no `value`; the counters are asserted to count by reason; the committed event is asserted to carry no value either.
+
+## I18 — The audit trail's completeness is checked, not assumed
+
+**Guarantee.** The event log records every commit and every refusal the Gatekeeper makes. The write-ahead log is made durable before the event log is written, so a crash between the two leaves a durable commit that the audit trail does not record. The restore detects that and reports it, rather than leaving an audit trail that looks complete and is not. A restore that cannot read the audit trail reports that too, and still rebuilds the board: the board comes from the log, and the audit cannot be repaired either way.
+**Enforced at.** `platos_engine/persistence.py` (`_audit_gaps`, called by `restore_board`), `platos_engine/gatekeeper.py` (`_append_batch`, `_append_commit_events`).
+**Falsify.** `tests/test_route_crash.py`: a crash between the log and the event leaves the note in the restored board and a reported hole in the audit; a crash after the event leaves no hole; a corrupt event log is reported and the board still restores.
 
 ## I17 — A route writes through the Gatekeeper, as itself
 

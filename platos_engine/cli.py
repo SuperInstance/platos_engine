@@ -15,6 +15,7 @@ from platos_engine.config import load_config, load_env_file
 from platos_engine.engine import Engine, TurnResult
 from platos_engine.gatekeeper import Gatekeeper
 from platos_engine.inference import OpenAICompatibleClient
+from platos_engine.memory import MemoryHandler
 from platos_engine.persistence import RestoreReport, restore_board
 from platos_engine.prompts import PromptFactory
 from platos_engine.recall import RecallHandler
@@ -203,6 +204,12 @@ def _build_route_registry(
                 sections=tuple(handler_cfg.get("sections", BOARD_SECTIONS)),
                 max_expected_bytes=int(handler_cfg.get("max_expected_bytes", 4096)),
                 max_value_bytes=int(handler_cfg.get("max_value_bytes", 4096)),
+            )
+        elif name == "memory":
+            installed[name] = MemoryHandler(
+                prefix=prefixes.get("memory", "remember "),
+                readback=bool(handler_cfg.get("readback", True)),
+                json_values=bool(handler_cfg.get("json_values", True)),
             )
     for name in routes_cfg:
         if name not in installed and name not in disabled:
