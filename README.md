@@ -77,7 +77,7 @@ The model supplies confidence, ambiguity, and whether simulation is needed; it d
 - No latency, TTFT, memory-residency, throughput, energy, or cache-hit benchmark has been recorded on Thor.
 - No real cloud request is made by tests or the offline demo. Enabling a provider can disclose prompt context and incur cost.
 - Docker hardening is defense in depth, not a complete security boundary for adversarial code. A client timeout does not prove that every descendant inside the container exited.
-- Snapshot files are written but are not yet used to restore a board on startup.
+- A board is restored on startup when persistence is configured, but the persistence is local: it is not replicated, it does not make two writers over one directory safe, and a power loss that loses the fsynced log loses the commits after it.
 - The text loop is implemented; streaming STT/TTS and voice interruption handling are not.
 - `RuleRouter` is a transparent development heuristic, not a calibrated confidence estimator. Quantitative routes still require a script; use the structured router for model-generated simulations.
 
@@ -225,7 +225,7 @@ language implements against.
 | Section | Controls |
 | --- | --- |
 | `local_inference` | Endpoint, model, request limits, state projection characters, and strict schema preference |
-| `blackboard` | Snapshot directory, persistence, and retained history |
+| `blackboard` | Storage directory, persistence, snapshot interval, and retained history |
 | `gatekeeper` | Reserved mission keys, transcript rejection, delta bytes, freshness requirement, and same-key conflict policy |
 | `router` | Confidence/ambiguity thresholds and simulation precedence |
 | `cloud_escalation` | Optional provider, timeout, strict schema preference, and post-route filler |
@@ -242,6 +242,7 @@ Character limits are transport safeguards, not tokenizer-specific token limits. 
 - If final response generation fails after a successful commit, the committed deltas remain visible in the result and board.
 - A stale proposal is rejected rather than merged automatically.
 - Snapshot persistence failure leaves the live board unchanged.
+- With persistence enabled, a commit is durable once its batch is in the write-ahead log; a process that dies before that point loses the commit, and one that dies after it keeps it.
 
 ## The ecosystem
 

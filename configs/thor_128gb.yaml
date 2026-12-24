@@ -25,7 +25,14 @@ local_inference:
 
 blackboard:
   storage_dir: "./state"
-  persist_snapshots: true
+  # Persistence is a load as well as a write. A run that finds a board left
+  # behind by an earlier one restores it; a run that finds nothing starts a
+  # mission and records it. The write-ahead log is the commit point, and a
+  # snapshot is the compaction point.
+  persistence: true
+  # How many commits between snapshots. The log carries the commits in
+  # between, so a snapshot need not be written on every commit.
+  snapshot_every_commits: 10
   max_history_deltas: 25
 
 gatekeeper:

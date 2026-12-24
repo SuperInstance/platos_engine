@@ -86,6 +86,17 @@ defect was real rather than suspected.
 with a bounded timeout, and reports `source` = `"polling"` in every answer,
 so a client cannot mistake a poll for a push.
 
+**A crash that really kills a process.** Three tests run a subprocess that
+commits a batch and then dies at a chosen point in the write path: before the
+batch reaches the log, after the batch is durable, and after the snapshot is
+written. The first loses the commit, because the commit never became durable.
+The second and the third keep it, because the log was made durable before the
+live board was published, and a restore rebuilds the board with the committed
+value even though the process that committed it died before anyone saw it.
+The tests were checked against a deliberately broken write order — with the
+log written after the publish — and the two crash-safety tests failed, so
+they are testing the property rather than the code's shape.
+
 None of this is evidence of a live model request, a cloud call, a cache hit,
 a latency measurement, a Docker run, or hardware behavior.
 
