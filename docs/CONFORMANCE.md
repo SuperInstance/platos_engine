@@ -1,0 +1,77 @@
+# Conformance
+
+The core decides what the agent boundary means. The MCP server and the HTTP
+server are transports in front of it: they carry a request to the core and
+carry the core's answer back.
+
+A disagreement between the two is invisible to either repository's own tests,
+because each of them talks to the core and never to the other. The freshness
+declaration is the case in point. The MCP server refused to forward it, every
+proposal it sent was rejected, and neither repository could see it, because
+each one had a green suite and both were right about their own code.
+
+This document describes the corpus that catches that class of fault: a set of
+requests, and the answer each one must get, written once, here, where the
+decisions live.
+
+## What is in it
+
+`platos_engine/conformance/corpus.json` holds the cases. Each case is a
+request and the answer it must get:
+
+```json
+{
+  "name": "propose_delta_rejects_a_stale_sequence",
+  "op": "propose_delta",
+  "arguments": {"op": "set_fact", "key": "conformance-fact", "value": 1, "expected_seq": 99},
+  "expect": {
+    "outcome": "rejected",
+    "delivery": "body",
+    "error_code": "stale_seq",
+    "retryable": "retryable",
+    "payload_has": {"status": "rejected"},
+    "payload_lacks": ["delta"]
+  },
+  "expect_by_transport": {
+    "mcp": {"delivery": "exception"},
+    "http": {"http_status": 409}
+  }
+}
+```
+
+The `expect` block states what must be the same everywhere: the outcome, the
+error code, the retryability, and the payload. The `expect_by_transport`
+block states the part that is a transport's own: the MCP server delivers a
+rejection by raising, the HTTP server turns a code into a status.
+
+Every case runs against a fresh board, so no case depends on another.
+
+## What a transport does with it
+
+The corpus is checked in three places: here, and in each sibling repository.
+
+A transport runs each case through its own path, normalizes the answer, and
+checks it:
+
+```python
+from platos_engine.conformance import cases, check, from_tool_result
+
+for entry in cases():
+    reply = await call_tool(sdk, entry["op"], entry.get("arguments", {}), identity=IDENTITY)
+    failures = check(from_tool_result(reply, op=entry["op"]), entry, transport="mcp")
+    assert not failures, f"{entry['name']}: " + "; ".join(failures)
+```
+
+The normalizers are in the core, so the three repositories agree on what a
+reply means before they disagree about what it says:
+
+- `from_envelope` for an answer the core SDK returned;
+- `from_tool_result` for an answer an MCP tool returned, or refused with;
+- `from_http_body` for an answer the HTTP layer returned, with its status.
+
+## What it does not cover
+
+The corpus covers the answer, and only the answer. No case contacts a model,
+a cloud provider, a network or a container, and no case measures a latency.
+A green corpus says the transports agree with the core about what a request
+means. It says nothing about a deployment, a provider or a speed.

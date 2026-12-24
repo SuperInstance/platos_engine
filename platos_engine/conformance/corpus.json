@@ -1,0 +1,180 @@
+{
+  "version": "1",
+  "description": "The answers every transport must give. Each case runs against a fresh board.",
+  "cases": [
+    {
+      "name": "read_state_returns_the_whole_board",
+      "op": "read_state",
+      "arguments": {},
+      "expect": {
+        "outcome": "ok",
+        "delivery": "body",
+        "payload_has": {"seq": 0, "complete": true},
+        "payload_has_keys": ["mission", "facts", "sim_results", "open_questions", "notes", "history"]
+      },
+      "expect_by_transport": {"http": {"http_status": 200}}
+    },
+    {
+      "name": "read_diff_returns_the_bounded_projection",
+      "op": "read_diff",
+      "arguments": {},
+      "expect": {
+        "outcome": "ok",
+        "delivery": "body",
+        "payload_has": {"seq": 0, "complete": true},
+        "payload_has_keys": ["projected", "recent_deltas", "omitted"]
+      },
+      "expect_by_transport": {"http": {"http_status": 200}}
+    },
+    {
+      "name": "propose_delta_commits_a_fact_with_core_assigned_provenance",
+      "op": "propose_delta",
+      "arguments": {"op": "set_fact", "key": "conformance-fact", "value": 1, "expected_seq": 0},
+      "expect": {
+        "outcome": "committed",
+        "delivery": "body",
+        "payload_has": {
+          "status": "committed",
+          "applied": true,
+          "delta.source": "agent",
+          "delta.op": "set_fact",
+          "delta.key": "conformance-fact",
+          "delta.seq": 1
+        },
+        "payload_lacks": ["error"]
+      },
+      "expect_by_transport": {"http": {"http_status": 200}}
+    },
+    {
+      "name": "propose_delta_rejects_a_stale_sequence",
+      "op": "propose_delta",
+      "arguments": {"op": "set_fact", "key": "conformance-fact", "value": 1, "expected_seq": 99},
+      "expect": {
+        "outcome": "rejected",
+        "delivery": "body",
+        "error_code": "stale_seq",
+        "retryable": "retryable",
+        "payload_has": {"status": "rejected"},
+        "payload_lacks": ["delta"]
+      },
+      "expect_by_transport": {
+        "mcp": {"delivery": "exception"},
+        "http": {"http_status": 409}
+      }
+    },
+    {
+      "name": "propose_delta_refuses_forged_provenance",
+      "op": "propose_delta",
+      "arguments": {
+        "op": "set_fact",
+        "key": "conformance-fact",
+        "value": 1,
+        "expected_seq": 0,
+        "agent_id": "someone-else"
+      },
+      "expect": {
+        "outcome": "rejected",
+        "delivery": "body",
+        "error_code": "invalid_request",
+        "retryable": "terminal"
+      },
+      "expect_by_transport": {
+        "mcp": {"delivery": "exception"},
+        "http": {"http_status": 400}
+      }
+    },
+    {
+      "name": "propose_delta_rejects_an_unknown_operation",
+      "op": "propose_delta",
+      "arguments": {"op": "not_an_operation", "key": "conformance-fact", "value": 1, "expected_seq": 0},
+      "expect": {
+        "outcome": "rejected",
+        "delivery": "body",
+        "error_code": "invalid_request",
+        "retryable": "terminal",
+        "payload_has": {"status": "rejected"}
+      },
+      "expect_by_transport": {
+        "mcp": {"delivery": "exception"},
+        "http": {"http_status": 400}
+      }
+    },
+    {
+      "name": "propose_delta_requires_the_freshness_declaration",
+      "op": "propose_delta",
+      "arguments": {"op": "set_fact", "key": "conformance-fact", "value": 1},
+      "expect": {
+        "outcome": "rejected",
+        "delivery": "body",
+        "error_code": "validation_rejected",
+        "retryable": "terminal"
+      },
+      "expect_by_transport": {
+        "mcp": {"delivery": "exception"},
+        "http": {"http_status": 422}
+      }
+    },
+    {
+      "name": "read_turn_reports_an_unknown_turn",
+      "op": "read_turn",
+      "arguments": {"turn_id": "conformance-missing-turn"},
+      "expect": {
+        "outcome": "ok",
+        "delivery": "body",
+        "payload_has": {
+          "status": "unknown",
+          "errors.0.code": "not_found",
+          "errors.0.retryable": "terminal"
+        },
+        "payload_has_keys": ["turn_id", "final_seq"]
+      },
+      "expect_by_transport": {"http": {"http_status": 200}}
+    },
+    {
+      "name": "submit_turn_starts_a_turn",
+      "op": "submit_turn",
+      "arguments": {"text": "conformance turn"},
+      "expect": {
+        "outcome": "ok",
+        "delivery": "body",
+        "payload_has": {"status": "running"},
+        "payload_has_keys": ["turn_id", "action", "rule", "base_seq"]
+      },
+      "expect_by_transport": {"http": {"http_status": 200}}
+    },
+    {
+      "name": "submit_turn_with_one_key_starts_one_turn",
+      "op": "submit_turn",
+      "arguments": {"text": "conformance one key", "idempotency_key": "conformance-key-one-turn"},
+      "expect": {
+        "outcome": "ok",
+        "delivery": "body",
+        "payload_has": {"status": "running"},
+        "payload_has_keys": ["turn_id"],
+        "repeat": {"count": 2, "same_field": "turn_id"}
+      },
+      "expect_by_transport": {"http": {"http_status": 200}}
+    },
+    {
+      "name": "submit_turn_with_one_key_and_another_text_is_a_conflict",
+      "op": "submit_turn",
+      "prelude": [
+        {
+          "op": "submit_turn",
+          "arguments": {"text": "conformance first", "idempotency_key": "conformance-key-conflict"}
+        }
+      ],
+      "arguments": {"text": "conformance second", "idempotency_key": "conformance-key-conflict"},
+      "expect": {
+        "outcome": "rejected",
+        "delivery": "body",
+        "error_code": "idempotency_conflict",
+        "retryable": "terminal"
+      },
+      "expect_by_transport": {
+        "mcp": {"delivery": "exception"},
+        "http": {"http_status": 409}
+      }
+    }
+  ]
+}
