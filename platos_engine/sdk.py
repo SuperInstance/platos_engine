@@ -306,9 +306,16 @@ class PlatoSDK:
                         "value": {},
                         "confidence": {"type": "number", "minimum": 0, "maximum": 1},
                         "evidence_ref": {"type": ["string", "null"]},
-                        "expected_seq": {"type": "integer", "minimum": 0},
+                        "expected_seq": {
+                            "type": "integer",
+                            "minimum": 0,
+                            "description": (
+                                "The board sequence that was read. The core rejects the "
+                                "proposal if the board has advanced since."
+                            ),
+                        },
                     },
-                    "required": ["op", "key", "value"],
+                    "required": ["op", "key", "value", "expected_seq"],
                     "additionalProperties": False,
                 },
             },
