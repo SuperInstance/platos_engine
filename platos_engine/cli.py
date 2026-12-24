@@ -6,7 +6,7 @@ import argparse
 import asyncio
 import sys
 import warnings
-from collections.abc import Mapping
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
@@ -19,7 +19,7 @@ from platos_engine.persistence import RestoreReport, restore_board
 from platos_engine.prompts import PromptFactory
 from platos_engine.recall import RecallHandler
 from platos_engine.router import RouterAssessment, RuleRouter, StructuredRouter
-from platos_engine.routes import InspectHandler, RouteRegistry, build_registry
+from platos_engine.routes import InspectHandler, RouteRegistry, RouteRule, build_registry
 from platos_engine.schema import prepare_schema
 from platos_engine.state import Blackboard, MissionFrame
 from platos_engine.workers.cloud import CloudWorker
@@ -179,28 +179,48 @@ def _build_route_registry(
     """
     router_cfg = cfg.get("router", {}) or {}
     routes_cfg = cfg.get("routes", {}) or {}
+    rules = [RouteRule.model_validate(rule) for rule in router_cfg.get("rules", []) or []]
+    prefixes = _prefixes_by_action(rules)
     installed: dict[str, Any] = dict(handlers or {})
+    disabled: set[str] = set()
     for name, handler_cfg in routes_cfg.items():
         if not isinstance(handler_cfg, dict):
             continue
         if not bool(handler_cfg.get("enabled", True)):
+            # A route the configuration turns off is not missing, so it is
+            # not reported as one.
+            disabled.add(name)
             installed.pop(name, None)
             continue
         if name == "inspect":
             installed[name] = InspectHandler()
         elif name == "recall":
-            installed[name] = RecallHandler()
+            installed[name] = RecallHandler(prefix=prefixes.get("recall", "recall "))
     for name in routes_cfg:
-        if name not in installed:
+        if name not in installed and name not in disabled:
             warnings.warn(
                 f"route {name!r} is named in the configuration but no handler is installed, "
                 "so the rules that select it are skipped",
                 stacklevel=2,
             )
-    rules = router_cfg.get("rules", []) or []
     if not rules and not installed:
         return None
     return build_registry(rules, installed)
+
+
+def _prefixes_by_action(rules: Sequence[RouteRule]) -> dict[str, str]:
+    """Return the prefix each action's rule matches on.
+
+    The rule is the single source of truth about which part of a turn is a
+    command, so a handler is built with the prefix of the rule that selects
+    it. A handler that disagrees with its rule would silently parse the
+    wrong text.
+    """
+    prefixes: dict[str, str] = {}
+    for rule in rules:
+        if rule.when == "prefix" and rule.prefix and rule.action not in prefixes:
+            prefixes[rule.action] = rule.prefix
+    return prefixes
 
 
 def _print_result(result: TurnResult) -> None:

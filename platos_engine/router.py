@@ -43,6 +43,11 @@ class RoutingDecision(BaseModel):
     names, and a built-in decision still compares equal to its RouteAction.
     The assessment is absent when a route was selected without asking a
     model, which is what lets a rule match on the turn text alone.
+
+    The prefix is the text the matching rule matched on, and it is set only
+    for a rule that matched on the turn text. A route uses it to strip its
+    own command prefix, so the rule stays the single source of truth about
+    which part of the turn is the command.
     """
 
     model_config = ConfigDict(frozen=True, extra="forbid")
@@ -51,6 +56,7 @@ class RoutingDecision(BaseModel):
     assessment: RouterAssessment | None = None
     base_seq: int = Field(ge=0)
     rule: str
+    prefix: str | None = Field(default=None, max_length=64)
 
 
 class Router(Protocol):

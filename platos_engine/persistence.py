@@ -374,9 +374,9 @@ def _replay(board: Blackboard, delta: Delta) -> None:
     The section keeps update recency as its insertion order, exactly as the
     live write path does: a rewritten key moves to the end of its section.
     """
-    from platos_engine.gatekeeper import _SECTION_BY_OP
+    from platos_engine.gatekeeper import SECTION_BY_OP
 
-    section = _SECTION_BY_OP[delta.op]
+    section = SECTION_BY_OP[delta.op]
     target: dict[str, Any] = getattr(board, section)
     target.pop(delta.key, None)
     target[delta.key] = delta.value

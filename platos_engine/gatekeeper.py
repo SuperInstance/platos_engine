@@ -19,7 +19,9 @@ from platos_engine.persistence import (
 )
 from platos_engine.state import Blackboard, Delta, DeltaProposal
 
-_RESERVED_GOAL_KEYS = frozenset(
+#: The keys the mission frame owns. A proposal for one of them is refused,
+#: and a route that looks one up reports it as reserved rather than absent.
+RESERVED_MISSION_KEYS = frozenset(
     {"goal", "mission", "mission_frame", "constraints", "success_criteria"}
 )
 
@@ -27,7 +29,7 @@ ConflictPolicy = Literal["last_write_wins", "first_write_wins", "reject"]
 
 #: The blackboard section each delta op writes to. Two proposals conflict when
 #: they target the same section and key within a single batch.
-_SECTION_BY_OP = {
+SECTION_BY_OP = {
     "set_fact": "facts",
     "record_sim_result": "sim_results",
     "set_open_question": "open_questions",
@@ -158,7 +160,7 @@ class Gatekeeper:
                 "allow deliberately unconditional writes.",
                 reason="freshness_required",
             )
-        if self.enforce_goal_immutability and proposal.key.lower() in _RESERVED_GOAL_KEYS:
+        if self.enforce_goal_immutability and proposal.key.lower() in RESERVED_MISSION_KEYS:
             raise RejectedDelta(
                 f"Rejected delta for reserved key '{proposal.key}': mission frame is immutable.",
                 reason="immutable",
@@ -222,7 +224,7 @@ class Gatekeeper:
         its value is not applied. The committed delta carries applied=False so
         that a replay of history reproduces the board.
         """
-        section = _SECTION_BY_OP[proposal.op]
+        section = SECTION_BY_OP[proposal.op]
         target: dict[str, Any] = getattr(candidate, section)
         keys = written.setdefault(section, set())
         superseded = proposal.key in keys
@@ -278,7 +280,7 @@ class Gatekeeper:
                 if self.conflict_policy == "reject":
                     seen: dict[str, set[str]] = {}
                     for proposal in items:
-                        section = _SECTION_BY_OP[proposal.op]
+                        section = SECTION_BY_OP[proposal.op]
                         keys = seen.setdefault(section, set())
                         if proposal.key in keys:
                             raise RejectedDelta(
