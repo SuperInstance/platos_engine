@@ -3,6 +3,7 @@
 from platos_engine.engine import Engine, TurnHandle, TurnResult
 from platos_engine.errors import EngineError, ErrorKind, TurnError
 from platos_engine.gatekeeper import ConflictPolicy, Gatekeeper, GatekeeperError
+from platos_engine.memory import MemoryHandler
 from platos_engine.protocol import (
     PROTOCOL_VERSION,
     Envelope,
@@ -20,6 +21,7 @@ from platos_engine.router import (
 )
 from platos_engine.sdk import PlatoSDK
 from platos_engine.state import Blackboard, Delta, DeltaProposal, DeltaSource, MissionFrame
+from platos_engine.verify import VerifyHandler
 
 __all__ = [
     "PROTOCOL_VERSION",
@@ -35,6 +37,7 @@ __all__ = [
     "ErrorKind",
     "Gatekeeper",
     "GatekeeperError",
+    "MemoryHandler",
     "MissionFrame",
     "PlatoSDK",
     "RecallHandler",
@@ -47,6 +50,7 @@ __all__ = [
     "TurnError",
     "TurnHandle",
     "TurnResult",
+    "VerifyHandler",
     "WireError",
 ]
 
