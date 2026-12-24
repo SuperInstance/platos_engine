@@ -43,6 +43,10 @@ from platos_engine.state import Blackboard, DeltaProposal, DeltaSource
 
 _SECTION_KEYS = ("facts", "sim_results", "open_questions", "notes")
 
+#: How many idempotency keys are remembered. The cache is per process, so it
+#: is bounded rather than allowed to grow for the life of a server.
+_IDEMPOTENT_CACHE_LIMIT = 64
+
 
 def _to_wire(error: TurnError) -> WireError:
     """Convert a core turn error into its wire form."""
@@ -87,6 +91,7 @@ class PlatoSDK:
         self.session_id = session_id
         self._turns: dict[str, TurnHandle] = {}
         self._idempotent: dict[str, SubmitTurnResponse] = {}
+        self._idempotent_order: list[str] = []
 
     async def submit_turn(
         self,
@@ -112,6 +117,10 @@ class PlatoSDK:
         )
         if idempotency_key is not None:
             self._idempotent[idempotency_key] = response
+            self._idempotent_order.append(idempotency_key)
+            while len(self._idempotent_order) > _IDEMPOTENT_CACHE_LIMIT:
+                evicted = self._idempotent_order.pop(0)
+                self._idempotent.pop(evicted, None)
         return response
 
     def read_state(self) -> ReadStateResponse:

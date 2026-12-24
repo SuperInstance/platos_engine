@@ -289,3 +289,12 @@ async def test_a_dispatch_payload_may_carry_the_idempotency_key(board: Blackboar
         )
     )
     assert first.payload["turn_id"] == second.payload["turn_id"]
+
+
+async def test_the_idempotency_cache_is_bounded(board: Blackboard) -> None:
+    sdk = make_sdk(board)
+    first = await sdk.submit_turn("turn 0", idempotency_key="k0")
+    for index in range(1, 80):
+        await sdk.submit_turn(f"turn {index}", idempotency_key=f"k{index}")
+    repeat = await sdk.submit_turn("turn 0", idempotency_key="k0")
+    assert repeat.turn_id != first.turn_id, "the earliest key must have been evicted"
