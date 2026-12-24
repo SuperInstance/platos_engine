@@ -1,6 +1,6 @@
 # Invariants
 
-Plato's Engine guarantees the sixteen invariants below. Each gives the guarantee, the enforcing code, the effect of violation, and a falsifying test. Line references match the working tree as written; symbol names are authoritative when line numbers drift. Where `docs/ARCHITECTURE.md` disagrees, this file records the code.
+Plato's Engine guarantees the seventeen invariants below. Each gives the guarantee, the enforcing code, the effect of violation, and a falsifying test. Line references match the working tree as written; symbol names are authoritative when line numbers drift. Where `docs/ARCHITECTURE.md` disagrees, this file records the code.
 
 ## I1 — Linearizable commit order
 
@@ -35,7 +35,7 @@ Plato's Engine guarantees the sixteen invariants below. Each gives the guarantee
 
 ## I6 — Provenance integrity
 
-**Guarantee.** `source`, `agent_id`, and `expected_seq` are assigned locally by the worker and never accepted from model output. The model-facing `ModelDelta` is strictly narrower than the internal `DeltaProposal` and cannot express `record_sim_result`.
+**Guarantee.** `source`, `agent_id`, and `expected_seq` are assigned locally by the worker and never accepted from model output. The model-facing `ModelDelta` is strictly narrower than the internal `DeltaProposal` and cannot express `record_sim_result`. The route seam assigns provenance too, and the engine checks it: a route's proposal must carry the route's own name as its `agent_id`, so a route cannot write as a peer, as the cloud, or as another route (I17).
 **Enforced at.** `platos_engine/workers/common.py:12-35`: `ModelDelta` allows only `set_fact`, `add_constraint_note`, `set_open_question` (17) and forbids extra fields (15); `to_proposal` (23-35) injects provenance. Call sites: `workers/fanout.py:72-74`, `workers/cloud.py:40-42`, `workers/sandbox.py:154-157`. A model attempting `record_sim_result` or supplying `source` fails schema validation.
 **Falsify.** `ModelDelta.model_validate({"op": "record_sim_result", ...})` and `{..., "source": "cloud"}` must both raise.
 
@@ -115,6 +115,13 @@ JSON, is sent with `strict=False` and unchanged.
 **Guarantee.** Every refusal emits exactly one event carrying its reason, the operation, the key, the sequence the writer read, and the sequence the board is at, and **no delta value**. The committed events carry the metadata and no value either, so reading the event log does not disclose what a mission holds. The event log is never truncated, so the audit outlives the compaction that discards the write-ahead log's committed records.
 **Enforced at.** `platos_engine/gatekeeper.py` (`_record_rejection`, `_persist`), `platos_engine/persistence.py` (`EventLog`).
 **Falsify.** `tests/test_persistence.py`: a rejection event is asserted to carry the fields and to carry no `value`; the counters are asserted to count by reason; the committed event is asserted to carry no value either.
+
+## I17 — A route writes through the Gatekeeper, as itself
+
+**Guarantee.** A route's proposals are committed by the Gatekeeper through the same validation, freshness check, and atomic publish as a worker proposal. The seam adds three guarantees of its own: the proposal names the sequence the route read, its `agent_id` is the route's own name, and one route turn proposes at most eight deltas. A route therefore cannot write as another writer, cannot write over a board that advanced since it read, and cannot add an unbounded number of deltas in one turn. A read-only route proposes nothing at all, so it cannot write at all.
+**Enforced at.** `platos_engine/engine.py` (`_check_route_proposals`, called before the commit), `platos_engine/routes.py` (`MAX_ROUTE_PROPOSALS`, `RouteOutcome`).
+**Caveats.** The route's stamp is still assigned by the core — the handler is core code — but it is checked rather than trusted. The sequence check is independent of the Gatekeeper's configurable `require_expected_seq`, so a deployment that relaxes the Gatekeeper's freshness rule does not relax the seam's. The bound is on the number of deltas, not their size: the Gatekeeper still bounds each value.
+**Falsify.** `tests/test_route_seam.py`: a route that writes as another writer, one that writes against another sequence, one that proposes more than eight deltas, and one that reports the outcome of its own write.
 
 ## I16 — Restore is a load, never a write path
 

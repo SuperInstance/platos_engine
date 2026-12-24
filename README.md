@@ -171,16 +171,24 @@ A rule whose route is not installed is skipped and the built-in precedence
 decides the turn, so a configuration may name a route that a deployment has
 not installed; naming one that is not installed is reported as a warning.
 
-Two routes ship with the core, and both are selected by configuration:
-`inspect` reports the bounded state projection, and `recall` answers a
-question about the board — "recall latency" — **without contacting a model**.
+Three routes ship with the core, and each is selected by configuration:
+`inspect` reports the bounded state projection, `recall` answers a question
+about the board — "recall latency" — and `verify` compares one key with an
+expectation the turn supplied — "verify latency_budget = 250". The last two
+are **model-free**: they contact no model, so they cost nothing to run.
+
 A recall never writes, never invents, and never claims to be exhaustive: its
 answer carries the sequence it was true at, the omission counts, and a
-truncation flag.
+truncation flag. A verify never writes, never coerces a value, and never
+claims the recorded value is correct: its answer carries a verdict
+(`match`, `mismatch`, `absent`, `observed`, `ambiguous`, or `unknown`
+with a reason), the value it observed, and the sections it did not search.
 
 ```yaml
 routes:
   recall:
+    enabled: true
+  verify:
     enabled: true
 ```
 

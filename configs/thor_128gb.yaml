@@ -59,11 +59,17 @@ router:
       when: "prefix"               # Matched on the turn text, before any model call.
       prefix: "!state"
       requires: ["inspect"]
+    - action: "verify"
+      when: "prefix"               # Also matched on the turn text, so it is model-free.
+      prefix: "verify "
+      requires: ["verify"]
 
 # Routes an application registered. Each route needs a handler; the built-in
-# "inspect" route reports the bounded state without contacting a model.
+# "inspect", "recall", and "verify" routes contact no model.
 routes:
   inspect:
+    enabled: true
+  verify:
     enabled: true
 
 cloud_escalation:
