@@ -142,6 +142,7 @@ A route is a handler and a rule:
 ```python
 from platos_engine.routes import RouteOutcome
 
+
 class MyRoute:
     name = "my-route"
 
