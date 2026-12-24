@@ -6,7 +6,9 @@ import asyncio
 from collections.abc import Callable
 from dataclasses import dataclass
 from typing import Protocol
+from uuid import uuid4
 
+from platos_engine.errors import EngineError, TurnError, classify_error, worker_error
 from platos_engine.gatekeeper import Gatekeeper
 from platos_engine.router import RouteAction, Router, RoutingDecision
 from platos_engine.state import Blackboard, Delta
@@ -15,20 +17,18 @@ from platos_engine.workers.fanout import FanoutWorker
 from platos_engine.workers.sandbox import SandboxWorker
 
 
-class EngineError(RuntimeError):
-    """A turn could not complete its selected route."""
-
-
 @dataclass(frozen=True)
 class TurnResult:
+    turn_id: str
     decision: RoutingDecision
     answer: str | None
     committed: tuple[Delta, ...] = ()
-    errors: tuple[str, ...] = ()
+    errors: tuple[TurnError, ...] = ()
 
 
 @dataclass(frozen=True)
 class TurnHandle:
+    turn_id: str
     decision: RoutingDecision
     filler_phrase: str | None
     task: asyncio.Task[TurnResult]
@@ -80,10 +80,11 @@ class Engine:
             and self.cloud is not None
         ):
             filler = self.cloud.filler_phrase
-        task = asyncio.create_task(self._execute(turn, snapshot, decision))
+        turn_id = uuid4().hex
+        task = asyncio.create_task(self._execute(turn, snapshot, decision, turn_id))
         self._pending.add(task)
         task.add_done_callback(self._completed)
-        return TurnHandle(decision=decision, filler_phrase=filler, task=task)
+        return TurnHandle(turn_id=turn_id, decision=decision, filler_phrase=filler, task=task)
 
     def _completed(self, task: asyncio.Task[TurnResult]) -> None:
         self._pending.discard(task)
@@ -97,9 +98,10 @@ class Engine:
         turn: str,
         snapshot: Blackboard,
         decision: RoutingDecision,
+        turn_id: str,
     ) -> TurnResult:
         committed: list[Delta] = []
-        errors: list[str] = []
+        errors: list[TurnError] = []
         try:
             if decision.action == RouteAction.LOCAL:
                 answer = await self.responder.respond(turn, snapshot)
@@ -113,7 +115,9 @@ class Engine:
                 if self.fanout is None:
                     raise EngineError("fan-out is not configured")
                 outcome = await self.fanout.propose(turn, snapshot)
-                errors.extend(f"{failure.role}: {failure.error}" for failure in outcome.failures)
+                errors.extend(
+                    worker_error(failure.role, failure.error) for failure in outcome.failures
+                )
                 if not outcome.proposals:
                     raise EngineError("every fan-out branch failed validation or transport")
                 committed.extend(
@@ -134,14 +138,16 @@ class Engine:
             else:  # pragma: no cover - exhaustive enum guard
                 raise EngineError(f"unsupported route {decision.action}")
             return TurnResult(
+                turn_id=turn_id,
                 decision=decision,
                 answer=answer,
                 committed=tuple(committed),
                 errors=tuple(errors),
             )
         except Exception as error:
-            errors.append(f"{type(error).__name__}: {str(error)[:400]}")
+            errors.append(classify_error(error, current_seq=self.board.seq))
             return TurnResult(
+                turn_id=turn_id,
                 decision=decision,
                 answer=None,
                 committed=tuple(committed),

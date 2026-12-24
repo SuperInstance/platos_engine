@@ -16,6 +16,7 @@ class DeltaSource(StrEnum):
     FANOUT = "fanout"
     SIMULATION = "simulation"
     HUMAN = "human"
+    AGENT = "agent"
 
 
 class MissionFrame(BaseModel):

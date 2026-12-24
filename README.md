@@ -134,6 +134,32 @@ Use `--rule-router` only for deterministic route debugging. It still needs a loc
 
 Cloud escalation is disabled by default. Enable it only after reviewing the provider, data disclosure, model schema support, and potential cost. Put the real key in `.env`, never in version control.
 
+## Use it from another agent
+
+`platos_engine.sdk.PlatoSDK` is a transport-agnostic facade for callers that
+are not in-process Python: another process, another language, another
+framework. It exposes five operations and one entry point.
+
+```python
+from platos_engine import Gatekeeper, PlatoSDK
+from platos_engine.engine import Engine
+
+sdk = PlatoSDK(engine=engine, gatekeeper=engine.gatekeeper, board=engine.board)
+
+started = await sdk.submit_turn("Compare two options.")
+settled = await sdk.read_turn(started.turn_id)
+state = sdk.read_state()
+```
+
+The facade does not add a second write path. A peer proposal still goes
+through the Gatekeeper, with the same validation, freshness check, and atomic
+commit. Provenance is assigned by the core: a caller cannot choose the source
+or the agent id. Failures carry a kind, a message, whether retrying could
+help, and the board sequence to re-read.
+
+`docs/PROTOCOL.md` is the wire specification that a front-end in another
+language implements against.
+
 ## Configuration
 
 `${NAME:-default}` placeholders are expanded recursively after `.env` loading. Existing process environment values take precedence over `.env` entries.

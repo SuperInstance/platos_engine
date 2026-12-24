@@ -91,7 +91,7 @@ def main() -> int:
     print("Offline mocked demo: no model, cloud, Docker, or hardware requests were made.")
     print(f"route={result.decision.action.value} rule={result.decision.rule}")
     print(f"answer={result.answer}")
-    print(f"errors={list(result.errors)}")
+    print(f"errors={[(error.kind.value, error.message) for error in result.errors]}")
     print(board.render_state_diff())
     return 1 if result.errors else 0
 
