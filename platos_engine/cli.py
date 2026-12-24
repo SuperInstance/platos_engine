@@ -21,7 +21,8 @@ from platos_engine.recall import RecallHandler
 from platos_engine.router import RouterAssessment, RuleRouter, StructuredRouter
 from platos_engine.routes import InspectHandler, RouteRegistry, RouteRule, build_registry
 from platos_engine.schema import prepare_schema
-from platos_engine.state import Blackboard, MissionFrame
+from platos_engine.state import BOARD_SECTIONS, Blackboard, MissionFrame
+from platos_engine.verify import VerifyHandler
 from platos_engine.workers.cloud import CloudWorker
 from platos_engine.workers.common import ModelDelta
 from platos_engine.workers.fanout import FanoutRole, FanoutWorker
@@ -196,6 +197,13 @@ def _build_route_registry(
             installed[name] = InspectHandler()
         elif name == "recall":
             installed[name] = RecallHandler(prefix=prefixes.get("recall", "recall "))
+        elif name == "verify":
+            installed[name] = VerifyHandler(
+                prefix=prefixes.get("verify", "verify "),
+                sections=tuple(handler_cfg.get("sections", BOARD_SECTIONS)),
+                max_expected_bytes=int(handler_cfg.get("max_expected_bytes", 4096)),
+                max_value_bytes=int(handler_cfg.get("max_value_bytes", 4096)),
+            )
     for name in routes_cfg:
         if name not in installed and name not in disabled:
             warnings.warn(

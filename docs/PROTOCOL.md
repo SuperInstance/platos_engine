@@ -56,6 +56,12 @@ A response envelope carries `kind: "response"`, `payload` = the operation's resp
 
 ### `submit_turn`
 
+A registered route answers with a JSON document inside `answer`: the
+`verify` route answers with a verdict, the reason when it has one, the
+value it observed, and what it did not check. A route that writes reports
+the outcome of its own write there, and a refusal travels in the turn's
+`errors` with its reason in `details`.
+
 Request payload `{"text": string}` (`sdk.py:359`); `idempotency_key` may also sit in the payload (`sdk.py:361`). Response (`protocol.py:76-86`): `turn_id`, `status` (always `"running"` at submission), `action` (`local` | `phone-a-friend` | `fan-out` | `simulate`, or the name of a route the deployment registered), `rule` (the threshold rule that fired), `base_seq`, `filler_phrase` (nullable; present on cloud routes once routing has happened, `engine.py:77-82`).
 
 The turn runs in the background. Errors: `invalid_request` for an unknown operation or a non-request envelope; `internal` when the turn violates the engine's input limits, because `ValueError` classifies as internal (`errors.py:106-111`). Idempotent **only** with an `idempotency_key`: the facade caches the response in memory and returns the same `turn_id` (`sdk.py:99-114`). That cache is per-process and bounded: it keeps the most recent 64 keys, and an evicted key's turn can be started again.

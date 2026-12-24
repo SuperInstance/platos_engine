@@ -176,6 +176,19 @@ errors and produces no answer.
 The first registered route is `inspect`: it reports the bounded state
 projection and contacts no model. It is selected by configuration.
 
+Three routes ship with the core. `recall` answers a question about the
+board from the authoritative state, and `verify` compares one key with an
+expectation the turn supplied. Both are model-free and both are read-only.
+Their answers carry what they did not check: the sections that were not
+searched, the omission counts, and the sequence the answer is true at.
+
+A route that writes exists too, and it gets no second write path. Its
+proposals are committed by the Gatekeeper, and the seam adds three
+guarantees of its own: the proposal names the sequence the route read, it is
+stamped with the route's own name, and one route turn is bounded. A route
+may report the outcome of its own write after the commit, because it cannot
+know the outcome when it answers.
+
 ## The agent boundary
 
 The engine is written for an in-process Python caller. `platos_engine/sdk.py`
