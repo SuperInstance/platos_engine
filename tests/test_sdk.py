@@ -240,3 +240,52 @@ def _fact(key: str, value: object, *, expected_seq: int):
         value=value,
         expected_seq=expected_seq,
     )
+
+
+async def test_a_proposal_may_be_nested_or_flat_in_a_dispatch_payload(board: Blackboard) -> None:
+    sdk = make_sdk(board)
+    nested = await sdk.dispatch(
+        Envelope(
+            id="m1",
+            kind="request",
+            op="propose_delta",
+            agent_id="peer-1",
+            payload={"proposal": {"op": "set_fact", "key": "a", "value": 1, "expected_seq": 0}},
+        )
+    )
+    assert nested.kind == "response"
+    assert nested.payload["status"] == "committed"
+
+    flat = await sdk.dispatch(
+        Envelope(
+            id="m2",
+            kind="request",
+            op="propose_delta",
+            agent_id="peer-1",
+            payload={"op": "set_fact", "key": "b", "value": 2, "expected_seq": 1},
+        )
+    )
+    assert flat.kind == "response"
+    assert flat.payload["status"] == "committed"
+    assert board.facts == {"a": 1, "b": 2}
+
+
+async def test_a_dispatch_payload_may_carry_the_idempotency_key(board: Blackboard) -> None:
+    sdk = make_sdk(board)
+    first = await sdk.dispatch(
+        Envelope(
+            id="m1",
+            kind="request",
+            op="submit_turn",
+            payload={"text": "hello", "idempotency_key": "k1"},
+        )
+    )
+    second = await sdk.dispatch(
+        Envelope(
+            id="m2",
+            kind="request",
+            op="submit_turn",
+            payload={"text": "hello", "idempotency_key": "k1"},
+        )
+    )
+    assert first.payload["turn_id"] == second.payload["turn_id"]
