@@ -83,7 +83,13 @@ def build_runtime(
             goal=goal,
             max_history_deltas=max_history_deltas,
         )
-        for note in restore_report.discarded + restore_report.gaps + restore_report.warnings:
+        notes = (
+            restore_report.discarded
+            + restore_report.rejected_snapshots
+            + restore_report.gaps
+            + restore_report.warnings
+        )
+        for note in notes:
             warnings.warn(note, stacklevel=2)
     gatekeeper = Gatekeeper(
         enforce_goal_immutability=bool(gatekeeper_cfg.get("enforce_goal_immutability", True)),

@@ -32,6 +32,14 @@ line, which a restore discards and reports; because a batch is one line, it
 can never leave half a batch. And a value that Python distinguishes but JSON
 does not — a tuple, say — comes back from a restore in its JSON form, since
 the log is JSON.
+
+The restore has one rule: the log has the last word on what exists. A
+snapshot is authoritative only up to the sequence the log accounts for —
+the newest batch's sequence, or the newest snapshot marker's sequence when
+the log was compacted. A snapshot above that was persisted, but the log
+does not vouch for it, so the restore refuses rather than trusting it. The
+snapshot with the highest sequence is the one that is restored, and every
+candidate that was not taken is named in the report.
 """
 
 from __future__ import annotations
@@ -72,8 +80,9 @@ class RestoreError(RuntimeError):
 class RestoreReport(BaseModel):
     """What a restore did, and what it could not do.
 
-    Nothing here is silent. A discarded record, a gap in the sequence, and a
-    mission that differs from the configured one are all reported.
+    Nothing here is silent. A discarded record, a snapshot that was not
+    taken, a gap in the sequence, and a mission that differs from the
+    configured one are all reported.
     """
 
     model_config = ConfigDict(extra="forbid")
@@ -84,6 +93,7 @@ class RestoreReport(BaseModel):
     replayed_batches: int = 0
     replayed_deltas: int = 0
     discarded: list[str] = []
+    rejected_snapshots: list[str] = []
     gaps: list[str] = []
     warnings: list[str] = []
 
@@ -383,38 +393,162 @@ def write_snapshot(board: Blackboard, storage_dir: Path) -> Path:
     return numbered
 
 
+def _snapshot_sequence(path: Path) -> int:
+    """Return the sequence a numbered snapshot's name carries.
+
+    The names are padded, but the padding is a minimum rather than a fixed
+    width: a board past a million commits has a seven-digit name. Sorting
+    the names as text would then put the newest snapshot first, and the
+    prune would delete it. The sequence is parsed and compared as a number.
+    """
+    middle = path.name[len(SNAPSHOT_PREFIX) : -len(SNAPSHOT_SUFFIX)]
+    try:
+        return int(middle)
+    except ValueError:
+        return -1
+
+
 def _prune_snapshots(storage_dir: Path) -> None:
     """Keep the newest numbered snapshots and discard the older ones."""
     numbered = sorted(
         (path for path in storage_dir.glob(f"{SNAPSHOT_PREFIX}*{SNAPSHOT_SUFFIX}")),
-        key=lambda path: path.name,
+        key=_snapshot_sequence,
     )
     for path in numbered[:-SNAPSHOTS_KEPT]:
         path.unlink(missing_ok=True)
 
 
-def read_snapshot(storage_dir: Path) -> Blackboard | None:
-    """Return the newest readable snapshot, or None when there is none.
+def _read_snapshot_candidates(storage_dir: Path) -> tuple[Blackboard | None, list[str]]:
+    """Return the snapshot to restore from, and the candidates that were rejected.
 
-    The convenience copy is tried first, then the numbered snapshots newest
-    first, so a corrupt copy has a fallback.
+    The snapshot with the highest sequence wins, not the convenience copy.
+    The copy is written after the numbered file, so a failure between the
+    two leaves the copy behind, and restoring from it would roll the board
+    back without saying so.
     """
-    candidates = [storage_dir / LATEST_NAME]
-    candidates.extend(
+    rejected: list[str] = []
+    candidates: list[tuple[int, Path, Blackboard]] = []
+    paths = [storage_dir / LATEST_NAME]
+    paths.extend(
         sorted(
             (path for path in storage_dir.glob(f"{SNAPSHOT_PREFIX}*{SNAPSHOT_SUFFIX}")),
-            key=lambda path: path.name,
+            key=_snapshot_sequence,
             reverse=True,
         )
     )
-    for path in candidates:
+    for path in paths:
         if not path.exists():
             continue
         try:
-            return Blackboard.model_validate_json(path.read_text(encoding="utf-8"))
-        except ValidationError:
+            board = Blackboard.model_validate_json(path.read_text(encoding="utf-8"))
+        except (ValidationError, OSError, ValueError) as error:
+            rejected.append(
+                f"{path.name}: the snapshot could not be read and was discarded ({error})"
+            )
             continue
-    return None
+        candidates.append((board.seq, path, board))
+    if not candidates:
+        return None, rejected
+    newest = max(seq for seq, _, _ in candidates)
+    at_newest = [item for item in candidates if item[0] == newest]
+    if len({item[2].model_dump_json() for item in at_newest}) > 1:
+        names = ", ".join(item[1].name for item in at_newest)
+        raise RestoreError(
+            f"two snapshots at sequence {newest} disagree ({names}), so the persisted state "
+            "cannot be trusted and the restore is refused"
+        )
+    chosen = at_newest[0]
+    chosen_payload = chosen[2].model_dump_json()
+    for seq, path, board in candidates:
+        if path == chosen[1]:
+            continue
+        if seq == newest and board.model_dump_json() == chosen_payload:
+            # The convenience copy of the snapshot that was chosen. It is
+            # the same board, so it is not a rejection worth reporting.
+            continue
+        rejected.append(
+            f"{path.name}: the snapshot at sequence {seq} was not used; the restore took the "
+            f"snapshot at sequence {newest}"
+        )
+    return chosen[2], rejected
+
+
+def read_snapshot(storage_dir: Path) -> Blackboard | None:
+    """Return the newest readable snapshot, or None when there is none.
+
+    The snapshot with the highest sequence wins, not the convenience copy.
+    """
+    board, _ = _read_snapshot_candidates(storage_dir)
+    return board
+
+
+def _accounted_sequence(records: list[dict[str, Any]]) -> int:
+    """Return the highest sequence the log accounts for.
+
+    A batch accounts for the sequences it carries. A snapshot marker
+    accounts for its own sequence: it says the log was truncated through
+    it, so the records it dropped are the ones the snapshot subsumes.
+    """
+    accounted = 0
+    for record in records:
+        kind = record.get("type")
+        field = "seq_to" if kind == "batch" else "seq" if kind == "snapshot" else None
+        if field is None:
+            continue
+        value = record.get(field)
+        if isinstance(value, int) and not isinstance(value, bool):
+            accounted = max(accounted, value)
+    return accounted
+
+
+def _record_int(record: dict[str, Any], field: str) -> int:
+    """Return a record's sequence field, or refuse the record."""
+    value = record.get(field)
+    if not isinstance(value, int) or isinstance(value, bool):
+        raise RestoreError(f"the log holds a record whose '{field}' is not a sequence: {value!r}")
+    return value
+
+
+def _check_batch(seq_from: int, seq_to: int, deltas: Any) -> None:
+    """Check that a batch is internally consistent before it is replayed.
+
+    A batch is one line, so it cannot be half written, but it can be
+    written wrongly. A batch whose sequences do not match its deltas is not
+    a batch the chain can be rebuilt from.
+    """
+    if not isinstance(deltas, list):
+        raise RestoreError(
+            f"the log holds a batch at sequence {seq_from} whose deltas are not a list"
+        )
+    if not deltas:
+        raise RestoreError(f"the log holds an empty batch at sequence {seq_from}")
+    if seq_to != seq_from + len(deltas) - 1:
+        raise RestoreError(
+            f"the log holds a batch from sequence {seq_from} to {seq_to} carrying "
+            f"{len(deltas)} deltas; the sequences do not match, so the chain cannot be "
+            "trusted"
+        )
+    for offset, payload in enumerate(deltas):
+        if not isinstance(payload, dict):
+            raise RestoreError(
+                f"the log holds a delta at sequence {seq_from + offset} that is not an object"
+            )
+        if payload.get("seq") != seq_from + offset:
+            raise RestoreError(
+                f"the log holds a delta at sequence {payload.get('seq')!r} inside a batch "
+                f"that starts at sequence {seq_from}; the sequences do not match, so the "
+                "chain cannot be trusted"
+            )
+
+
+def _restore_delta(payload: dict[str, Any]) -> Delta:
+    """Return one delta from the log, or refuse the log."""
+    try:
+        return Delta.model_validate(payload)
+    except ValidationError as error:
+        raise RestoreError(
+            f"the log holds a delta that does not match the persisted format: {error}"
+        ) from error
 
 
 def restore_board(
@@ -427,13 +561,20 @@ def restore_board(
 
     The restore is a load and never a write path. It returns the board and a
     report of what it did, what it discarded, and what it could not explain.
+
+    The log has the last word on what exists. A snapshot is authoritative
+    only up to the sequence the log accounts for: the newest batch's
+    sequence, or the newest snapshot marker's sequence when the log was
+    compacted. A snapshot above that was persisted, but the log does not
+    vouch for it, so the restore refuses rather than trusting it.
     """
     report = RestoreReport()
     wal = WriteAheadLog(storage_dir / WAL_NAME)
     records, notes = wal.read_records()
     report.discarded.extend(notes)
 
-    snapshot = read_snapshot(storage_dir)
+    snapshot, rejected = _read_snapshot_candidates(storage_dir)
+    report.rejected_snapshots.extend(rejected)
     if snapshot is None:
         if records:
             raise RestoreError(
@@ -445,6 +586,15 @@ def restore_board(
         write_snapshot(board, storage_dir)
         report.initialized = True
         return board, report
+
+    accounted = _accounted_sequence(records)
+    if snapshot.seq > accounted:
+        raise RestoreError(
+            f"{storage_dir} holds a snapshot at sequence {snapshot.seq}, but the log accounts "
+            f"for sequence {accounted}. The snapshot is ahead of the log, so the persisted "
+            "state cannot be trusted, and the restore is refused rather than starting a "
+            "mission with state the log does not vouch for."
+        )
 
     board = snapshot
     report.restored = True
@@ -460,27 +610,40 @@ def restore_board(
     for record in records:
         if record.get("type") != "batch":
             continue
-        seq_from = int(record.get("seq_from", 0))
-        seq_to = int(record.get("seq_to", 0))
+        seq_to = _record_int(record, "seq_to")
         if seq_to <= snapshot.seq:
             continue
-        if seq_from != expected:
+        seq_from = _record_int(record, "seq_from")
+        deltas = record.get("deltas", [])
+        if seq_from > expected:
             report.gaps.append(
                 f"the log jumps from sequence {expected - 1} to {seq_from}; the replay stopped "
                 "there, so the board is at the last sequence that could be verified"
             )
             break
-        for payload in record.get("deltas", []):
-            delta = Delta.model_validate(payload)
+        if seq_from < expected:
+            raise RestoreError(
+                f"the log holds a batch at sequence {seq_from} after sequence {expected - 1}. "
+                "The chain overlaps, so it cannot be trusted, and the restore is refused."
+            )
+        _check_batch(seq_from, seq_to, deltas)
+        for payload in deltas:
+            delta = _restore_delta(payload)
             if delta.applied:
                 _replay(board, delta)
             board.history.append(delta)
             board.seq = delta.seq
         report.replayed_batches += 1
-        report.replayed_deltas += len(record.get("deltas", []))
+        report.replayed_deltas += len(deltas)
         expected = seq_to + 1
 
     board.history = board.history[-max_history_deltas:]
+    if board.seq < accounted:
+        report.warnings.append(
+            f"the board was restored to sequence {board.seq}, but the log accounts for sequence "
+            f"{accounted}. The records between the two were not available, so that part of "
+            "the state is not in the restored board."
+        )
     report.warnings.extend(_audit_gaps(storage_dir, records))
     return board, report
 
@@ -500,7 +663,7 @@ def _audit_gaps(storage_dir: Path, records: list[dict[str, Any]]) -> list[str]:
             for event in events.read_events()
             if event.get("type") == "committed" and "seq" in event
         }
-    except (RestoreError, OSError) as error:
+    except (RestoreError, OSError, ValueError, TypeError) as error:
         return [f"the audit trail could not be read, so it was not checked: {error}"]
     gaps: list[str] = []
     for record in records:
@@ -508,9 +671,9 @@ def _audit_gaps(storage_dir: Path, records: list[dict[str, Any]]) -> list[str]:
             continue
         for payload in record.get("deltas", []):
             seq = payload.get("seq")
-            if seq is None:
+            if not isinstance(seq, int) or isinstance(seq, bool):
                 continue
-            if int(seq) in recorded:
+            if seq in recorded:
                 continue
             gaps.append(
                 f"the write-ahead log holds a commit at sequence {seq} that the event log "
