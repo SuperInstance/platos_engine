@@ -89,6 +89,11 @@ class Delta(DeltaProposal):
     committed_at: datetime = Field(default_factory=lambda: datetime.now(UTC))
 
 
+#: The board's data sections, in the order the projection renders them. A
+#: route that searches the board searches these, and says how many it did not.
+BOARD_SECTIONS: tuple[str, ...] = ("facts", "sim_results", "open_questions", "notes")
+
+
 class Blackboard(BaseModel):
     """Authoritative state. Workers receive snapshots, not mutable references.
 

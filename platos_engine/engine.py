@@ -9,9 +9,10 @@ from typing import TYPE_CHECKING, Protocol
 from uuid import uuid4
 
 from platos_engine.errors import EngineError, TurnError, classify_error, worker_error
-from platos_engine.gatekeeper import Gatekeeper
+from platos_engine.gatekeeper import Gatekeeper, GatekeeperError
 from platos_engine.router import RouteAction, Router, RoutingDecision
-from platos_engine.state import Blackboard, Delta
+from platos_engine.routes import MAX_ROUTE_PROPOSALS, RouteHandler
+from platos_engine.state import Blackboard, Delta, DeltaProposal
 from platos_engine.workers.cloud import CloudWorker
 from platos_engine.workers.fanout import FanoutWorker
 from platos_engine.workers.sandbox import SandboxWorker
@@ -114,12 +115,34 @@ class Engine:
             if handler is not None:
                 outcome = await handler.run(turn, snapshot, decision)
                 errors.extend(outcome.errors)
+                route_committed: tuple[Delta, ...] = ()
+                refusal: TurnError | None = None
                 if outcome.proposals:
-                    committed.extend(
-                        await self.gatekeeper.commit_many_async(self.board, outcome.proposals)
-                    )
+                    try:
+                        self._check_route_proposals(handler, outcome.proposals, snapshot)
+                        route_committed = tuple(
+                            await self.gatekeeper.commit_many_async(self.board, outcome.proposals)
+                        )
+                    except Exception as error:
+                        # A refused route write keeps the route's answer, so
+                        # the caller can see what was attempted alongside the
+                        # reason it did not happen.
+                        refusal = classify_error(error, current_seq=self.board.seq)
+                committed.extend(route_committed)
                 answer = outcome.answer
-                if answer is None and not outcome.errors:
+                reporter = getattr(handler, "report_outcome", None)
+                if reporter is not None:
+                    reported = await reporter(
+                        turn,
+                        self.gatekeeper.snapshot(self.board),
+                        route_committed,
+                        tuple(errors) + ((refusal,) if refusal is not None else ()),
+                    )
+                    if reported is not None:
+                        answer = reported
+                if refusal is not None:
+                    errors.append(refusal)
+                if answer is None and not errors:
                     answer = await self.responder.respond(
                         turn, self.gatekeeper.snapshot(self.board)
                     )
@@ -180,6 +203,35 @@ class Engine:
                 committed=tuple(committed),
                 errors=tuple(errors),
             )
+
+    @staticmethod
+    def _check_route_proposals(
+        handler: RouteHandler,
+        proposals: tuple[DeltaProposal, ...],
+        snapshot: Blackboard,
+    ) -> None:
+        """Refuse a route's proposals that break the seam's guarantees.
+
+        The Gatekeeper checks the values. These three belong to the seam: a
+        route writes against the sequence it read, a route writes only as
+        itself, and a route turn is bounded.
+        """
+        if len(proposals) > MAX_ROUTE_PROPOSALS:
+            raise GatekeeperError(
+                f"route {handler.name!r} proposed {len(proposals)} deltas; the limit is "
+                f"{MAX_ROUTE_PROPOSALS}"
+            )
+        for proposal in proposals:
+            if proposal.expected_seq != snapshot.seq:
+                raise GatekeeperError(
+                    f"route {handler.name!r} proposed delta {proposal.key!r} for sequence "
+                    f"{proposal.expected_seq}, but it read the board at {snapshot.seq}"
+                )
+            if proposal.agent_id != handler.name:
+                raise GatekeeperError(
+                    f"route {handler.name!r} proposed delta {proposal.key!r} stamped with "
+                    f"writer {proposal.agent_id!r}; a route may only write as itself"
+                )
 
     async def process_turn(self, turn: str) -> TurnResult:
         """Convenience API for one-shot execution and integration tests."""

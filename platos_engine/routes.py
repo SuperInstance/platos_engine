@@ -21,7 +21,7 @@ from pydantic import BaseModel, ConfigDict, Field
 
 from platos_engine.errors import TurnError
 from platos_engine.router import RouterAssessment, RoutingDecision
-from platos_engine.state import Blackboard, DeltaProposal
+from platos_engine.state import Blackboard, Delta, DeltaProposal
 
 #: The condition a rule matches on.
 RuleCondition = Literal["quantitative", "ambiguity", "confidence", "always", "prefix"]
@@ -59,6 +59,29 @@ class RouteHandler(Protocol):
     ) -> RouteOutcome: ...
 
 
+class OutcomeReporter(Protocol):
+    """A route that can describe the outcome of its own proposals.
+
+    A handler that writes cannot know, when it returns, whether its
+    proposals were committed: the engine commits them after the handler
+    returns. A handler that implements this optional method is called
+    after the commit attempt, with what was committed and what failed, so
+    its answer can describe what happened rather than what it intended.
+
+    The method is optional. A handler that does not implement it keeps its
+    own answer, and the turn's committed deltas and errors carry the
+    outcome.
+    """
+
+    async def report_outcome(
+        self,
+        turn: str,
+        snapshot: Blackboard,
+        committed: tuple[Delta, ...],
+        errors: tuple[TurnError, ...],
+    ) -> str | None: ...
+
+
 class RouteRule(BaseModel):
     """One entry in the ordered rule table.
 
@@ -84,6 +107,27 @@ class RouteRule(BaseModel):
     threshold: float | None = None
     prefix: str | None = Field(default=None, max_length=64)
     requires: tuple[str, ...] = ()
+
+
+#: How many proposals one route turn may carry. The Gatekeeper bounds the
+#: size of a value; this bounds how much a single route turn can add to the
+#: board, and therefore how long the log record for it can be.
+MAX_ROUTE_PROPOSALS = 8
+
+
+def strip_route_prefix(turn: str, decision: RoutingDecision, default: str = "") -> str:
+    """Return the turn without the prefix that selected this route.
+
+    The prefix comes from the rule that matched, so a handler and the rule
+    that selects it cannot disagree about which part of the turn is the
+    command. The default is used only when the decision carries no prefix,
+    which happens when a rule that does not match on the turn text selected
+    the route.
+    """
+    prefix = decision.prefix if decision.prefix is not None else default
+    if prefix and turn.startswith(prefix):
+        return turn[len(prefix) :]
+    return turn
 
 
 class RouteRegistry:
@@ -132,6 +176,7 @@ class RouteRegistry:
                 assessment=None,
                 base_seq=base_seq,
                 rule=f"custom:{rule.when}",
+                prefix=rule.prefix,
             )
         return None
 
@@ -159,6 +204,7 @@ class RouteRegistry:
                 assessment=assessment,
                 base_seq=base_seq,
                 rule=f"custom:{rule.when}",
+                prefix=rule.prefix if rule.when == "prefix" else None,
             )
         return None
 
@@ -209,9 +255,16 @@ class InspectHandler:
 
 
 def build_registry(
-    rules: Sequence[Mapping[str, Any]] = (),
+    rules: Sequence[Mapping[str, Any] | RouteRule] = (),
     handlers: Mapping[str, RouteHandler] | None = None,
 ) -> RouteRegistry:
-    """Build a registry from plain mappings, as configuration supplies them."""
-    parsed = [RouteRule.model_validate(rule) for rule in rules]
+    """Build a registry from plain mappings, as configuration supplies them.
+
+    A rule that is already parsed is taken as it is, so a caller that needs
+    to read the rules before it builds the registry does not parse them
+    twice.
+    """
+    parsed = [
+        rule if isinstance(rule, RouteRule) else RouteRule.model_validate(rule) for rule in rules
+    ]
     return RouteRegistry(parsed, handlers)

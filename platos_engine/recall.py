@@ -30,7 +30,7 @@ import json
 from typing import Any
 
 from platos_engine.router import RoutingDecision
-from platos_engine.routes import RouteOutcome
+from platos_engine.routes import RouteOutcome, strip_route_prefix
 from platos_engine.state import Blackboard
 
 #: The sections a recall searches.
@@ -51,8 +51,9 @@ class RecallHandler:
     query, and the bounded history for deltas that touched a matching key.
 
     The prefix is the text the rule matches on, and it is stripped from the
-    turn before the query is read. It must be the same prefix the selecting
-    rule uses.
+    turn before the query is read. The rule's prefix wins: the handler's own
+    prefix is only a fallback for a route selected by a rule that does not
+    match on the turn text.
     """
 
     name = "recall"
@@ -70,7 +71,7 @@ class RecallHandler:
         decision: RoutingDecision,
     ) -> RouteOutcome:
         """Return the matching board entries as the answer."""
-        query = self._query(turn)
+        query = self._query(turn, decision)
         matches, omitted_sections = self._section_matches(query, snapshot)
         history_matches, omitted_history = self._history_matches(query, snapshot)
         payload = {
@@ -85,13 +86,13 @@ class RecallHandler:
         }
         return RouteOutcome(answer=json.dumps(payload, indent=2, sort_keys=True, default=str))
 
-    def _query(self, turn: str) -> str:
-        """Return the query, with the selecting prefix removed."""
-        text = turn.strip()
-        prefix = self.prefix.strip()
-        if prefix and text.lower().startswith(prefix.lower()):
-            text = text[len(prefix) :].strip()
-        return text
+    def _query(self, turn: str, decision: RoutingDecision) -> str:
+        """Return the query, with the selecting prefix removed.
+
+        The prefix is the one the selecting rule matched on, so a rule and a
+        handler cannot disagree about it and silently mis-parse the turn.
+        """
+        return strip_route_prefix(turn, decision, self.prefix).strip()
 
     def _section_matches(
         self,

@@ -57,6 +57,28 @@ def worker_error(role: str, message: str) -> TurnError:
     )
 
 
+def _refusal_details(error: Exception) -> dict[str, str]:
+    """Return the machine-readable fields a refusal carries, if it has any.
+
+    A refusal names its reason, and often the operation and the key it
+    refused. Those travel with the error, so a caller can branch on the
+    reason instead of parsing the message.
+    """
+    details: dict[str, str] = {}
+    reason = getattr(error, "reason", None)
+    if reason:
+        details["reason"] = str(reason)
+    for field in ("op", "key"):
+        value = getattr(error, field, None)
+        if value:
+            details[field] = str(value)
+    for field in ("expected_seq", "current_seq"):
+        value = getattr(error, field, None)
+        if value is not None:
+            details[field] = str(value)
+    return details
+
+
 def classify_error(error: Exception, *, current_seq: int | None = None) -> TurnError:
     """Map an exception to a structured error.
 
@@ -69,12 +91,14 @@ def classify_error(error: Exception, *, current_seq: int | None = None) -> TurnE
 
     text = str(error)
     if isinstance(error, GatekeeperError):
+        details = _refusal_details(error)
         if "stale delta" in text:
             return TurnError(
                 kind=ErrorKind.STALE_SEQ,
                 message=text,
                 retryable=True,
                 current_seq=current_seq,
+                details=details,
             )
         if "conflicting proposals" in text:
             return TurnError(
@@ -82,12 +106,14 @@ def classify_error(error: Exception, *, current_seq: int | None = None) -> TurnE
                 message=text,
                 retryable=False,
                 current_seq=current_seq,
+                details=details,
             )
         return TurnError(
             kind=ErrorKind.VALIDATION_REJECTED,
             message=text,
             retryable=False,
             current_seq=current_seq,
+            details=details,
         )
     if isinstance(error, InferenceError):
         return TurnError(
