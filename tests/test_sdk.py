@@ -7,6 +7,10 @@ caller cannot forge, and the completeness flag on the bounded projection.
 
 from __future__ import annotations
 
+import asyncio
+
+import pytest
+
 from platos_engine.engine import Engine
 from platos_engine.gatekeeper import Gatekeeper
 from platos_engine.protocol import (
@@ -328,3 +332,76 @@ async def test_a_flat_proposal_carrying_provenance_is_refused(board: Blackboard)
     assert response.payload["status"] == "rejected"
     assert response.payload["error"]["code"] == "invalid_request"
     assert board.facts == {}
+
+
+async def test_subscribe_reports_the_current_sequence_without_waiting(board: Blackboard) -> None:
+    sdk = make_sdk(board)
+    result = await sdk.subscribe(after_seq=0)
+    assert result.seq == 0
+    assert result.advanced is False
+    assert result.timed_out is False
+    assert result.polls == 0
+    assert result.source == "polling"
+
+
+async def test_subscribe_returns_when_the_board_advances(board: Blackboard) -> None:
+    sdk = make_sdk(board)
+
+    async def commit_soon() -> None:
+        await asyncio.sleep(0.02)
+        board.facts["written"] = True
+        board.seq = 1
+
+    task = asyncio.create_task(commit_soon())
+    result = await sdk.subscribe(after_seq=0, wait=True, timeout_ms=2000, poll_interval_ms=10)
+    await task
+    assert result.advanced is True
+    assert result.seq >= 1
+    assert result.timed_out is False
+    assert result.polls >= 1
+
+
+async def test_subscribe_times_out_when_the_board_does_not_advance(board: Blackboard) -> None:
+    sdk = make_sdk(board)
+    result = await sdk.subscribe(after_seq=0, wait=True, timeout_ms=60, poll_interval_ms=10)
+    assert result.timed_out is True
+    assert result.advanced is False
+    assert result.seq == 0
+
+
+async def test_a_wait_needs_a_timeout(board: Blackboard) -> None:
+    """A wait is always bounded, so no call can block forever."""
+    sdk = make_sdk(board)
+    with pytest.raises(ValueError):
+        await sdk.subscribe(after_seq=0, wait=True)
+
+
+async def test_a_subscribe_with_bad_arguments_is_an_invalid_request(board: Blackboard) -> None:
+    sdk = make_sdk(board)
+    response = await sdk.dispatch(
+        Envelope(
+            id="m1",
+            kind="request",
+            op="subscribe",
+            payload={"after_seq": -1},
+        )
+    )
+    assert response.kind == "error"
+    assert response.error.code == "invalid_request"
+    assert response.error.retryable == "terminal"
+
+
+async def test_subscribe_is_dispatched_over_the_wire(board: Blackboard) -> None:
+    sdk = make_sdk(board)
+    response = await sdk.dispatch(
+        Envelope(
+            id="m2",
+            kind="request",
+            op="subscribe",
+            payload={"after_seq": 0, "wait": False},
+        )
+    )
+    assert response.kind == "response"
+    assert response.payload["source"] == "polling"
+    assert response.payload["advanced"] is False
+    assert response.payload["seq"] == 0

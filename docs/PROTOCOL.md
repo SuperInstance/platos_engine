@@ -74,7 +74,17 @@ Request payload: the proposal body, nested under `proposal` or carried flat — 
 
 A rejected delta is a **response**, not an error envelope: `status: "rejected"` with `error` inside the payload (`sdk.py:169-205`). Branch on `payload.status`, not only on `kind`. Codes: `invalid_request` (forged provenance, or a body failing `DeltaProposal` validation), `stale_seq`, `validation_rejected`, `conflict`. Not idempotent: the same body submitted twice commits twice, subject to the freshness check.
 
-### `read_turn`
+### `subscribe`
+
+Waits for the board to advance past a sequence. Request payload `{"after_seq": integer ≥ 0, "wait": boolean, "timeout_ms": integer ≥ 0, "poll_interval_ms": integer ≥ 1}`. Response: `seq`, `from_seq`, `advanced`, `timed_out`, `polls`, `source`, `complete`.
+
+The core has no push. Nothing calls back when the board changes, and a front-end in another process cannot hold a subscription here, so this operation reads the board sequence on an interval. The answer says so: `source` is always `"polling"`. A client must not read it as evidence that the core pushed anything.
+
+A wait is always bounded. `wait: true` requires `timeout_ms` of at least one millisecond, so no call can block forever; a wait that expires returns `timed_out: true` and `advanced: false`, which is a normal answer and not an error. `wait: false` returns the current sequence immediately.
+
+Errors: `invalid_request` for a negative sequence, a negative timeout or interval, a wait without a timeout, or a non-boolean `wait`.
+
+This operation is a wire operation and not a tool. A tool that blocks is not something to hand a model, so it is absent from the tool surface in §8; a front-end that wants it asks for it by operation.
 
 Request payload `{"turn_id": string}`. Response (`protocol.py:129-139`): `turn_id`, `status` (`"completed"` | `"failed"` | `"unknown"`), `answer` (nullable), `committed`, `errors` (array of `WireError`), `final_seq`. An unknown turn id returns `status: "unknown"` with a `not_found` error inside `errors` (`sdk.py:209-223`) — again a response, not an error envelope. Idempotent: it awaits the same turn and returns the same settled result.
 
@@ -406,7 +416,7 @@ What `omitted` does **not** mean: the counts do not identify *which* entries wer
 
 Checked against the code as written:
 
-- **No subscription or event stream.** `kind: "event"` is declared (`protocol.py:66`) but never emitted. Completion is polled via `read_turn`.
+- **No push, and no event stream.** `kind: "event"` is declared (`protocol.py:66`) but never emitted. Completion is polled via `read_turn`, and the board sequence is polled via `subscribe`, which says in its own answer that it polls. Nothing in the core calls a front-end back when the board changes.
 - **No session registry or multi-mission addressing.** `session_id` is a label echoed on envelopes; one `PlatoSDK` instance holds one board (`sdk.py:76-88`). `session_not_found` is declared (`protocol.py:27`) and never emitted.
 - **No cancellation.** No cancel operation; the engine cancels outstanding turns only at shutdown (`engine.py:167`).
 - **No idempotency for `propose_delta`.** `idempotency_key` is honored by `submit_turn` alone (`sdk.py:361`).
