@@ -4,13 +4,16 @@ from __future__ import annotations
 
 import re
 from enum import StrEnum
-from typing import Protocol
+from typing import TYPE_CHECKING, Protocol
 
 from pydantic import BaseModel, ConfigDict, Field
 
 from platos_engine.inference import OpenAICompatibleClient
 from platos_engine.prompts import PromptFactory
 from platos_engine.state import Blackboard
+
+if TYPE_CHECKING:
+    from platos_engine.routes import RouteRegistry
 
 
 class RouteAction(StrEnum):
@@ -33,10 +36,19 @@ class RouterAssessment(BaseModel):
 
 
 class RoutingDecision(BaseModel):
+    """The route that was selected and why.
+
+    The action is a plain string so that a deployment may register a route
+    the core does not know about. The four built-in routes keep their
+    names, and a built-in decision still compares equal to its RouteAction.
+    The assessment is absent when a route was selected without asking a
+    model, which is what lets a rule match on the turn text alone.
+    """
+
     model_config = ConfigDict(frozen=True, extra="forbid")
 
-    action: RouteAction
-    assessment: RouterAssessment
+    action: str = Field(min_length=1, max_length=64)
+    assessment: RouterAssessment | None = None
     base_seq: int = Field(ge=0)
     rule: str
 
@@ -83,14 +95,20 @@ class StructuredRouter:
         ambiguity_threshold: float = 0.65,
         require_sim_for_quantitative: bool = True,
         prompts: PromptFactory | None = None,
+        routes: RouteRegistry | None = None,
     ) -> None:
         self.client = client
         self.confidence_threshold = confidence_threshold
         self.ambiguity_threshold = ambiguity_threshold
         self.require_sim_for_quantitative = require_sim_for_quantitative
         self.prompts = prompts or PromptFactory()
+        self.routes = routes
 
     async def route(self, turn: str, board: Blackboard) -> RoutingDecision:
+        if self.routes is not None:
+            precheck = self.routes.precheck(turn, base_seq=board.seq)
+            if precheck is not None:
+                return precheck
         contract = (
             "Assess the current turn. Return confidence and ambiguity as numbers from 0 to 1, "
             "whether a quantitative claim requires simulation, and a short rationale. If and only "
@@ -107,6 +125,16 @@ class StructuredRouter:
             max_tokens=1200,
             temperature=0.0,
         )
+        if self.routes is not None:
+            custom = self.routes.decide(
+                assessment,
+                base_seq=board.seq,
+                confidence_threshold=self.confidence_threshold,
+                ambiguity_threshold=self.ambiguity_threshold,
+                turn=turn,
+            )
+            if custom is not None:
+                return custom
         return decide_route(
             assessment,
             base_seq=board.seq,
@@ -130,12 +158,18 @@ class RuleRouter:
         confidence_threshold: float = 0.72,
         ambiguity_threshold: float = 0.65,
         require_sim_for_quantitative: bool = True,
+        routes: RouteRegistry | None = None,
     ) -> None:
         self.confidence_threshold = confidence_threshold
         self.ambiguity_threshold = ambiguity_threshold
         self.require_sim_for_quantitative = require_sim_for_quantitative
+        self.routes = routes
 
     async def route(self, turn: str, board: Blackboard) -> RoutingDecision:
+        if self.routes is not None:
+            precheck = self.routes.precheck(turn, base_seq=board.seq)
+            if precheck is not None:
+                return precheck
         lowered = turn.lower()
         quantitative = bool(self._QUANTITATIVE.search(turn)) and any(
             character.isdigit() for character in turn

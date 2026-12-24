@@ -147,6 +147,33 @@ strict request. Either way the response is validated locally and a malformed
 or schema-invalid answer fails the turn. These rules are structural and are
 covered by tests; they have **not** been validated against a live provider.
 
+## Routes and the route seam
+
+The four built-in routes are selected by `decide_route()`, whose precedence is
+the invariant. In front of that table sits a seam, so a deployment can add a
+route without editing the engine's routing branches:
+
+- A `RouteHandler` receives the turn, a snapshot, and the decision, and
+  returns a `RouteOutcome`: proposals, an optional answer, and optional
+  errors.
+- A `RouteRule` says when a rule matches: on a quantitative request, on
+  ambiguity, on confidence, always, or on a prefix of the turn text. A rule
+  names the routes it requires, and a rule whose route is not registered is
+  skipped.
+- A rule that matches on the turn text alone is decided **before** any model
+  call, so such a route costs nothing.
+- The built-in precedence is never modified. A deployment that declares no
+  rules behaves exactly as before.
+
+A route does not get a second write path. Its proposals are committed by the
+Gatekeeper through the same validation, freshness check, and atomic publish
+as a worker proposal, so the single-writer invariant holds for a new route
+exactly as it does for the built-in ones. A route that fails reports its
+errors and produces no answer.
+
+The first registered route is `inspect`: it reports the bounded state
+projection and contacts no model. It is selected by configuration.
+
 ## The agent boundary
 
 The engine is written for an in-process Python caller. `platos_engine/sdk.py`
