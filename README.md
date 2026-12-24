@@ -134,6 +134,37 @@ Use `--rule-router` only for deterministic route debugging. It still needs a loc
 
 Cloud escalation is disabled by default. Enable it only after reviewing the provider, data disclosure, model schema support, and potential cost. Put the real key in `.env`, never in version control.
 
+## Add a route
+
+A deployment can add a route without editing the engine's routing branches.
+A route is a handler and a rule:
+
+```python
+from platos_engine.routes import RouteOutcome
+
+class MyRoute:
+    name = "my-route"
+
+    async def run(self, turn, snapshot, decision):
+        return RouteOutcome(answer="handled")
+```
+
+```yaml
+router:
+  rules:
+    - action: "my-route"
+      when: "prefix"
+      prefix: "!go"
+
+routes:
+  my-route:
+    enabled: true
+```
+
+A rule that matches on the turn text alone is decided before any model call.
+A route does not get a second write path: its proposals are committed by the
+Gatekeeper, like any other proposal.
+
 ## Use it from another agent
 
 `platos_engine.sdk.PlatoSDK` is a transport-agnostic facade for callers that
