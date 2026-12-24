@@ -217,8 +217,30 @@ Character limits are transport safeguards, not tokenizer-specific token limits. 
 - A stale proposal is rejected rather than merged automatically.
 - Snapshot persistence failure leaves the live board unchanged.
 
-## Repository map
+## The ecosystem
 
+This repository is the core. It stays dependency-light and testable with no external
+services, and the front-ends that put a face on it live beside it rather than inside
+it.
+
+| Repository | What it is |
+| --- | --- |
+| [`SuperInstance/platos_engine`](https://github.com/SuperInstance/platos_engine) | The core: mission state, the Gatekeeper, routing, the workers, and the agent boundary |
+| [`SuperInstance/platos-engine-mcp`](https://github.com/SuperInstance/platos-engine-mcp) | An MCP server. It publishes the core's tool specifications verbatim and routes every call through the SDK |
+
+The rule that decides where a variant goes:
+
+- A variant that **shares the state model and the Gatekeeper contract** and can be
+  **disabled without changing core semantics** stays in the core as a
+  configuration-selected option.
+- A variant that **adds a dependency, a security surface, or a release cadence** becomes
+  a **sibling repository** that depends on the core and registers into it. The core
+  never carries someone else's dependency graph.
+
+A sibling adds no required dependency to the core, and the core's CI matrix does not
+change when one appears.
+
+## Repository map
 ```text
 platos_engine/
 ├── platos_engine/

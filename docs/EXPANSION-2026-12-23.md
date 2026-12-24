@@ -1,6 +1,7 @@
 # Expansion design record — 2026-12-23
 
 **Branch:** `feat/t1-integrity` · **Tree reviewed:** `c2d1dfb748e785602ab358c8cabfd8500eda3627`
+**Status record updated:** 2026-12-24, after T1–T3 and the MCP sibling landed. See §10.
 
 Durable record of a multi-model design effort and the entry point for agents arriving later.
 Self-contained; no conversation history needed. All `file:line` citations refer to the
@@ -132,11 +133,11 @@ itself.
 
 | Tranche | Goal | Deliverables | Exit criterion (measurable) | Status |
 | --- | --- | --- | --- | --- |
-| **T1** integrity | Fail closed on write | Recency-correct projection; non-assignable mission frame; structure-preserving values; freshness enforced regardless of `expected_seq`; regression tests | Tests assert: `aaa` survives a 2-item projection; mission reassignment raises; dict values survive as JSON; freshness-less proposals are rejected | Complete on this branch |
-| **T2** SDK core | Make the engine embeddable | Public `platos_engine.sdk` entry points (build, submit turn, subscribe); documented `Protocol` extension points; explicit plugin registry; `py.typed` | An out-of-tree package supplies a custom worker and completes a turn via only documented public imports, core dependencies unchanged | Not started |
-| **T3** route seam | Add routes without editing core | Config-driven route registry; per-route capability protocols; new routes (retrieval, verification, memory) under the existing precedence (`router.py:48`) | A new route needs one protocol plus one YAML block, zero edits to `engine.py` routing branches, and precedence tests | Not started |
+| **T1** integrity | Fail closed on write | Recency-correct projection; non-assignable mission frame; structure-preserving values; freshness enforced regardless of `expected_seq`; regression tests | Tests assert: `aaa` survives a 2-item projection; mission reassignment raises; dict values survive as JSON; freshness-less proposals are rejected | Complete — merged to `main` as `8c9038c` (PR #1) |
+| **T2** SDK core | Make the engine embeddable | Public `platos_engine.sdk` entry points (build, submit turn, subscribe); documented `Protocol` extension points; explicit plugin registry; `py.typed` | An out-of-tree package supplies a custom worker and completes a turn via only documented public imports, core dependencies unchanged | Complete with one gap — merged as `0888c74` (PR #3). `submit_turn`, `read_state`, `read_diff`, `propose_delta`, `read_turn`, and `dispatch` shipped; **`build` and `subscribe` did not**. A turn is collected by `read_turn(turn_id)` instead of by subscription, and no plugin registry was needed yet, because the route registry (T3) covers the only extension point the frontier has |
+| **T3** route seam | Add routes without editing core | Config-driven route registry; per-route capability protocols; new routes (retrieval, verification, memory) under the existing precedence (`router.py:48`) | A new route needs one protocol plus one YAML block, zero edits to `engine.py` routing branches, and precedence tests | Complete — `feat/t3-route-seam` (PR #4), 156 tests. `inspect` shipped as the first registered route; retrieval, verification, and memory are not yet written |
 | **T4** persistence & observability | Make runs reconstructible | Append-only WAL with snapshot compaction; restore on startup; JSONL event log of proposals, commits, rejections; rejection counters | A deterministic test kills a process and rebuilds an identical board from WAL plus snapshot; each rejection is a structured event | Not started |
-| **T5** sibling repositories | Broaden the surface, not the core | `platos-engine-mcp` and `platos-engine-http`, each depending on the core and registering into it | Both install and run against the released core, add no required dependency to it, and leave the core CI matrix unchanged | Not started |
+| **T5** sibling repositories | Broaden the surface, not the core | `platos-engine-mcp` and `platos-engine-http`, each depending on the core and registering into it | Both install and run against the released core, add no required dependency to it, and leave the core CI matrix unchanged | `platos-engine-mcp` complete — public, CI green on 3.11 and 3.12, 32 tests with no skips, including cross-repo integration against the released core. `platos-engine-http` in progress |
 | **T6** long horizon | Extend the runtime envelope | Rust port of the state/Gatekeeper core; declarative policy engine; multi-session scheduler with budgets; cost accounting as observations | A Rust implementation reproduces the Python Gatekeeper's accept/reject decisions on a shared conformance corpus, agreeing on every case | Not started |
 
 ## 5. Repository split rule
@@ -243,7 +244,37 @@ sub-second latency, a Jetson Thor memory footprint, Docker execution, sandbox-es
 resistance, voice support, or production deployment.
 
 The §2 defects were established by executing
-deterministic code paths; the sibling repositories, HTTP API, MCP server, and web console
-are **planned**, not built. No live model request, cloud call, cache hit, latency
-measurement, Docker run, or hardware validation was performed for this document. No future
-document or commit message may upgrade a mocked path into a validated one.
+deterministic code paths. The MCP sibling server exists and runs against the released
+core; the HTTP API and the web console are under construction. No live model request,
+cloud call, cache hit, latency measurement, Docker run, or hardware validation was
+performed for this document or for any tranche recorded here. No future document or
+commit message may upgrade a mocked path into a validated one.
+## 10. What landed
+
+A record of the tranches as executed, so a later reader can see the difference
+between the plan above and the result.
+
+| Tranche | Result | Where |
+| --- | --- | --- |
+| T1 | Integrity defects fixed, with regression tests | `8c9038c` (PR #1) |
+| T1.5 | The `applied` flag, an accurate docstring, the provider schema contract | `2af2c4d` (PR #2) |
+| T2 | Typed errors, the wire protocol, the SDK facade, a bounded idempotency cache | `0888c74` (PR #3) |
+| T3 | The route registry, route handlers, and the `inspect` route | `feat/t3-route-seam` (PR #4) |
+| T5 | The MCP sibling repository | `SuperInstance/platos-engine-mcp`, public |
+
+### The defect only a cross-repository run could find
+
+The MCP server was built against the core's tool schema while T2 was still open,
+and the two disagreed about `expected_seq`. The server treated it as provenance
+that the core assigns, and refused to forward it. The core, meanwhile, fails
+closed without it. Every proposal the server sent would have been rejected.
+
+Neither repository was wrong on its own, and neither test suite could see it: the
+core's suite has no server, and the server's suite ran against a stub. Running
+the real server against the real SDK exposed it on the first turn. The server now
+forwards the freshness declaration and refuses only the fields the core assigns;
+the core's tool schema marks `expected_seq` as required.
+
+The lesson recorded here: a boundary between two repositories is a seam that needs
+its own end-to-end test, or the two sides drift apart in a way neither side can
+detect.
