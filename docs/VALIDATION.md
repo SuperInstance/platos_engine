@@ -51,6 +51,44 @@ make demo
 
 CI runs the same deterministic checks on Python 3.11 and 3.12 without model credentials or Docker.
 
+## Verified behaviour beyond the unit suite
+
+Some behaviour is worth stating separately, because it was established by
+running the real thing rather than by asserting it in a test. Each of these
+was reproduced with the stated result, and each is reproducible.
+
+**The route seam, with no model running.** The `inspect` and `recall` routes
+were driven through the real runtime built from `configs/thor_128gb.yaml`,
+with a prefix rule and no local model in reach. The turn routed to the
+handler, carried no assessment — a rule decided on the turn text alone needs
+none — and returned an answer. That the route completed with no model in
+reach is the proof that it contacts none. The `recall` route returned a JSON
+answer with its sequence, its matches, its omission counts, and a truncation
+flag, and the board sequence was unchanged afterwards.
+
+**The HTTP sibling, over a real socket, against the real core.** The server
+was started against the core's own configuration and driven with ordinary
+HTTP requests: a fresh proposal committed with the core-assigned provenance
+(`source` = `agent`, `agent_id` = the server's identity), a proposal
+declaring a stale sequence was refused with `409` and the error code
+`stale_seq`, the retryability flag, and the current sequence, a forged
+`source` was refused with `400` and `invalid_request`, and the envelope
+endpoint returned a response envelope. No model, cloud, or container was
+contacted; the router and the responder in that run were deterministic
+stand-ins.
+
+**Six defects, before and after.** Each of the six defects listed in the
+design record was reproduced by running the code before the fix and again
+after it. The reproduction matters more than the fix: it is what shows the
+defect was real rather than suspected.
+
+**The subscribe cursor.** A wait returns when the board advances, times out
+with a bounded timeout, and reports `source` = `"polling"` in every answer,
+so a client cannot mistake a poll for a push.
+
+None of this is evidence of a live model request, a cloud call, a cache hit,
+a latency measurement, a Docker run, or hardware behavior.
+
 ## What a passing suite proves
 
 It proves the implemented Python behavior under the tested inputs: route selection, concurrency controls, validation, commit semantics, prompt alignment, bounded process I/O, and configuration assertions. It also proves that the wheel and source distribution can be built in the validation environment.
