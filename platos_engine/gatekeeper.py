@@ -136,16 +136,22 @@ class Gatekeeper:
         Each section keeps update recency as its insertion order. A rewritten
         key is moved to the end of its section so that bounded projections
         retain the most recently written values.
+
+        A proposal superseded inside its batch under a first-write-wins policy
+        is still recorded in history, because it was genuinely proposed, but
+        its value is not applied. The committed delta carries applied=False so
+        that a replay of history reproduces the board.
         """
-        committed = Delta(seq=seq, **proposal.model_dump())
         section = _SECTION_BY_OP[proposal.op]
         target: dict[str, Any] = getattr(candidate, section)
         keys = written.setdefault(section, set())
         superseded = proposal.key in keys
         keys.add(proposal.key)
-        if not (superseded and self.conflict_policy == "first_write_wins"):
+        applied = not (superseded and self.conflict_policy == "first_write_wins")
+        if applied:
             target.pop(proposal.key, None)
             target[proposal.key] = proposal.value
+        committed = Delta(seq=seq, applied=applied, **proposal.model_dump())
         candidate.seq = seq
         candidate.history.append(committed)
         return committed

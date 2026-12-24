@@ -31,7 +31,14 @@ The suite covers:
 - simulation argv, provenance, output caps, malformed JSON, nonzero status, timeout, unavailable Docker, and no host fallback;
 - static Compose security settings and pinned CI actions;
 - a real router → cloud worker → Gatekeeper → responder → `render_state_diff()` turn over mocked HTTP;
-- the same vertical slice through `python3 -m platos_engine.demo`.
+- the same vertical slice through `python3 -m platos_engine.demo`;
+- recency ordering of the bounded projection, so a just-written key is retained;
+- non-assignability of the mission frame;
+- verbatim storage of structured section values;
+- fail-closed freshness, including the explicit opt-out for unconditional writes;
+- same-key conflict policies: last-write-wins, first-write-wins, and reject;
+- history fidelity: a superseded proposal is recorded with `applied=False`, and replaying the applied history reproduces the board;
+- preparation of provider schemas for the strict JSON Schema subset, and the strict/loose decision for each model schema.
 
 The process tests use controlled fake subprocess handles. They do not execute generated scripts on the host. HTTP tests use `httpx.MockTransport`; `.invalid` demo endpoints are never contacted.
 
@@ -58,6 +65,9 @@ A green suite is not evidence of:
 - Docker daemon acceptance of the Compose file on every platform;
 - resistance to sandbox escape or malicious native dependencies;
 - Jetson Thor, GPU, STT/TTS, or voice compatibility;
-- production security, reliability, or provider schema support.
+- production security, reliability, or provider schema support;
+- that a live provider accepts the prepared strict-subset schema. The schema
+  rules are structural and covered by tests; they have not been exercised
+  against a provider endpoint.
 
 Record those as separate, environment-scoped results with exact commits, image digests, model identifiers, configuration, and raw measurements. Preserve negative and contradictory results rather than replacing them with a later pass.

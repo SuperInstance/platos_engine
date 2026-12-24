@@ -13,6 +13,10 @@ local_inference:
   temperature: 0.4
   max_tokens: 512
   request_timeout_sec: 15.0
+  # Prefer strict JSON Schema response formats. A schema that the strict subset
+  # cannot express is sent without strict mode rather than as an invalid
+  # strict request. The local model still validates every response.
+  prefer_strict_schema: true
   # Exact shared prompt context makes prefix reuse possible; it does not prove a hit.
   prefix_cache:
     enabled: true
@@ -50,6 +54,7 @@ cloud_escalation:
   api_key: "${CLOUD_API_KEY:-}"
   model: "${CLOUD_MODEL:-gpt-4o}"
   timeout_sec: 30.0
+  prefer_strict_schema: true
   emit_filler_on_async: true
   filler_phrase: "Checking that against the larger model—one second."
 

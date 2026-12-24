@@ -4,7 +4,7 @@ Plato's Engine guarantees the twelve invariants below. Each gives the guarantee,
 
 ## I1 — Linearizable commit order
 
-**Guarantee.** Committed deltas form a total order consistent with real time. `seq` is dense (1..N, no gaps, no duplicates) and `board.seq` equals the number committed; `len(history)` may be smaller because history is trimmed (I8). The guarantee is per Gatekeeper instance — the lock is an in-process `RLock`.
+**Guarantee.** Recorded deltas form a total order consistent with real time. `seq` is dense (1..N, no gaps, no duplicates) and `board.seq` equals the number recorded; `len(history)` may be smaller because history is trimmed (I8). A recorded delta is either `applied` (its value reached the board) or not, so replaying only the applied deltas reproduces the board exactly (I12). The guarantee is per Gatekeeper instance — the lock is an in-process `RLock`.
 **Enforced at.** `platos_engine/gatekeeper.py:162` (`commit_many`), mutex `:66`, sequence assignment `:198-201`; counter `platos_engine/state.py:103`.
 **Falsify.** Commit from 8 threads; assert returned `seq` values are exactly 1..N, no duplicates.
 
@@ -78,10 +78,30 @@ Plato's Engine guarantees the twelve invariants below. Each gives the guarantee,
 
 ## I12 — Explicit same-key conflict semantics
 
-**Guarantee.** Within one batch, if two proposals target the same section and key, the surviving value is determined by the batch's declared conflict policy, and the ordering is proposal order — not the completion order of concurrent workers.
+**Guarantee.** Within one batch, if two proposals target the same section and key, the surviving value is determined by the batch's declared conflict policy, and the ordering is proposal order — not the completion order of concurrent workers. A proposal superseded under `first_write_wins` is still recorded in history but did not change the board, and its committed delta carries `applied=False`. Applying the applied deltas of a history in sequence order reproduces the board's sections and sequence exactly.
 **Enforced at.** `platos_engine/gatekeeper.py:20` (`ConflictPolicy`; default `last_write_wins` at 53, also `first_write_wins`, `reject`), conflict scope by section at 24-29, application at 141-149, batch rejection at 186-196. Fan-out branches run concurrently (`workers/fanout.py:83`) but `asyncio.gather` preserves input order, so the effective order is collection order.
 **Violation.** By default the later proposal silently wins; under `reject` the batch raises and nothing is committed.
 **Falsify.** Commit a batch with two proposals for one key in a known order and assert the later value survives; make two fan-out branches finish in reverse order and assert the committed order follows role order.
+
+## I13 — Structured output is shape-constrained locally
+
+**Guarantee.** Every structured request carries a JSON Schema. The schema is
+prepared for the strict subset of JSON Schema that strict-mode response
+formats accept: all properties are required, every property has a usable type,
+objects declare `additionalProperties: false`, and the validation keywords
+the subset omits are stripped from the request and enforced locally instead.
+A schema that cannot be expressed in the subset is sent with `strict=False`
+rather than as an invalid strict request. The response is validated by the
+local pydantic model either way, so a malformed or out-of-bounds answer fails
+the turn.
+**Enforced at.** `platos_engine/schema.py` (`strict_problems`, `strict_schema`,
+`prepare_schema`), applied in `platos_engine/inference.py` at request build time.
+**Caveat.** These rules are structural and are covered by tests. They have
+**not** been validated against a live provider endpoint, and provider support
+for `json_schema` response formats varies by provider and model.
+**Falsify.** Assert the router schema has no strict problems and is sent with
+`strict=True`; assert the worker delta schema, whose `value` is free-form
+JSON, is sent with `strict=False` and unchanged.
 
 ## What is NOT guaranteed
 
@@ -90,7 +110,7 @@ Plato's Engine guarantees the twelve invariants below. Each gives the guarantee,
 - **Sandbox-escape resistance.** I11 bounds engine behaviour; it does not prove containment of hostile code.
 - **Cache hits or latency.** Prefix reuse depends on the serving stack; no hit rate or latency figure is claimed here.
 - **Calibrated confidence.** Router confidence and ambiguity are uncalibrated estimates (I7).
-- **Provider JSON Schema support.** Structured output is requested as `response_format: json_schema` (`platos_engine/inference.py:79-83, 116-117`); support depends on provider and model, and mocked tests are not provider evidence.
+- **Provider JSON Schema support.** Structured output is requested as `response_format: json_schema`; the outgoing schema is prepared for the strict subset (I13), but support for that response format still depends on provider and model, and mocked tests are not provider evidence.
 
 ## Invariants asserted but not yet pinned by a test
 

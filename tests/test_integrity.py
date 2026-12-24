@@ -278,3 +278,72 @@ def test_a_model_cannot_choose_its_own_provenance() -> None:
                 "expected_seq": 0,
             }
         )
+
+
+# --- History fidelity: a superseded proposal is recorded but not applied ----
+
+
+def test_a_superseded_proposal_is_recorded_but_marked_unapplied(board: Blackboard) -> None:
+    Gatekeeper(conflict_policy="first_write_wins").commit_many(
+        board,
+        [
+            _proposal("shared", "first", expected_seq=0),
+            _proposal("shared", "second", expected_seq=0),
+        ],
+    )
+    assert board.facts["shared"] == "first"
+    assert [delta.applied for delta in board.history] == [True, False]
+    assert board.seq == 2
+
+
+def test_replaying_applied_history_reproduces_the_board(board: Blackboard) -> None:
+    gatekeeper = Gatekeeper(conflict_policy="first_write_wins")
+    gatekeeper.commit_many(
+        board,
+        [
+            _proposal("shared", "first", expected_seq=0),
+            _proposal("shared", "second", expected_seq=0),
+            _proposal("other", "kept", expected_seq=0),
+        ],
+    )
+
+    replayed = Blackboard(
+        mission=board.mission,
+        facts={},
+        sim_results={},
+        open_questions={},
+        notes={},
+        history=[],
+        seq=0,
+    )
+    for delta in board.history:
+        if not delta.applied:
+            continue
+        if delta.op == "set_fact":
+            replayed.facts[delta.key] = delta.value
+        elif delta.op == "set_open_question":
+            replayed.open_questions[delta.key] = delta.value
+        elif delta.op == "add_constraint_note":
+            replayed.notes[delta.key] = delta.value
+        replayed.seq = delta.seq
+    assert replayed.facts == board.facts
+    assert replayed.open_questions == board.open_questions
+    assert replayed.notes == board.notes
+    assert replayed.seq == board.seq
+
+
+def test_the_projection_reports_whether_a_delta_was_applied(board: Blackboard) -> None:
+    Gatekeeper(conflict_policy="first_write_wins").commit_many(
+        board,
+        [
+            _proposal("shared", "first", expected_seq=0),
+            _proposal("shared", "second", expected_seq=0),
+        ],
+    )
+    payload = json.loads(board.render_state_diff(max_recent_deltas=5))
+    assert [delta["applied"] for delta in payload["recent_deltas"]] == [True, False]
+
+
+def test_every_ordinary_delta_is_marked_applied(board: Blackboard) -> None:
+    Gatekeeper().commit(board, _proposal("fact", 1, expected_seq=0))
+    assert board.history[0].applied is True

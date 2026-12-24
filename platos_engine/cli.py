@@ -14,9 +14,11 @@ from platos_engine.engine import Engine, TurnResult
 from platos_engine.gatekeeper import Gatekeeper
 from platos_engine.inference import OpenAICompatibleClient
 from platos_engine.prompts import PromptFactory
-from platos_engine.router import RuleRouter, StructuredRouter
+from platos_engine.router import RouterAssessment, RuleRouter, StructuredRouter
+from platos_engine.schema import prepare_schema
 from platos_engine.state import Blackboard, MissionFrame
 from platos_engine.workers.cloud import CloudWorker
+from platos_engine.workers.common import ModelDelta
 from platos_engine.workers.fanout import FanoutRole, FanoutWorker
 from platos_engine.workers.local import LocalResponder
 from platos_engine.workers.sandbox import SandboxWorker
@@ -57,6 +59,7 @@ def build_runtime(
         timeout_sec=float(local_cfg.get("request_timeout_sec", 15.0)),
         max_tokens=int(local_cfg.get("max_tokens", 512)),
         temperature=float(local_cfg.get("temperature", 0.4)),
+        prefer_strict_schema=bool(local_cfg.get("prefer_strict_schema", True)),
     )
     board = Blackboard(mission=MissionFrame(goal=goal))
     gatekeeper = Gatekeeper(
@@ -89,6 +92,7 @@ def build_runtime(
             timeout_sec=float(cloud_cfg.get("timeout_sec", 30.0)),
             max_tokens=768,
             temperature=0.1,
+            prefer_strict_schema=bool(cloud_cfg.get("prefer_strict_schema", True)),
         )
         cloud = CloudWorker(
             cloud_client,
@@ -157,6 +161,15 @@ async def _run(args: argparse.Namespace) -> int:
             "Prefix cache requested: "
             f"{local.get('prefix_cache', {}).get('enabled', False)} "
             "(server cache hits are not measured by this check)"
+        )
+        router_schema, router_strict = prepare_schema(RouterAssessment.model_json_schema())
+        delta_schema, delta_strict = prepare_schema(ModelDelta.model_json_schema())
+        print(
+            "Structured output: "
+            f"router={'strict' if router_strict else 'loose'}, "
+            f"deltas={'strict' if delta_strict else 'loose'} "
+            "(loose means the provider schema cannot express free-form JSON values; "
+            "the local model still validates the response)"
         )
         await runtime.aclose()
         return 0
