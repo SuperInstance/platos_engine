@@ -16,6 +16,7 @@ from platos_engine.engine import Engine, TurnResult
 from platos_engine.gatekeeper import Gatekeeper
 from platos_engine.inference import OpenAICompatibleClient
 from platos_engine.prompts import PromptFactory
+from platos_engine.recall import RecallHandler
 from platos_engine.router import RouterAssessment, RuleRouter, StructuredRouter
 from platos_engine.routes import InspectHandler, RouteRegistry, build_registry
 from platos_engine.schema import prepare_schema
@@ -165,6 +166,8 @@ def _build_route_registry(
             continue
         if name == "inspect":
             installed[name] = InspectHandler()
+        elif name == "recall":
+            installed[name] = RecallHandler()
     for name in routes_cfg:
         if name not in installed:
             warnings.warn(

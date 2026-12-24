@@ -171,6 +171,19 @@ A rule whose route is not installed is skipped and the built-in precedence
 decides the turn, so a configuration may name a route that a deployment has
 not installed; naming one that is not installed is reported as a warning.
 
+Two routes ship with the core, and both are selected by configuration:
+`inspect` reports the bounded state projection, and `recall` answers a
+question about the board — "recall latency" — **without contacting a model**.
+A recall never writes, never invents, and never claims to be exhaustive: its
+answer carries the sequence it was true at, the omission counts, and a
+truncation flag.
+
+```yaml
+routes:
+  recall:
+    enabled: true
+```
+
 The condition directions: `quantitative` matches a quantitative assessment,
 `ambiguity` matches an ambiguity at or above the threshold, `confidence`
 matches a confidence **below** the threshold, `always` matches every turn,
