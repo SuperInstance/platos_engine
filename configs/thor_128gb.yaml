@@ -59,6 +59,10 @@ router:
       when: "prefix"               # Matched on the turn text, before any model call.
       prefix: "!state"
       requires: ["inspect"]
+    - action: "recall"
+      when: "prefix"               # Matched on the turn text, before any model call.
+      prefix: "recall "
+      requires: ["recall"]
     - action: "verify"
       when: "prefix"               # Also matched on the turn text, so it is model-free.
       prefix: "verify "
@@ -72,6 +76,8 @@ router:
 # "inspect", "recall", and "verify" routes contact no model.
 routes:
   inspect:
+    enabled: true
+  recall:
     enabled: true
   verify:
     enabled: true
