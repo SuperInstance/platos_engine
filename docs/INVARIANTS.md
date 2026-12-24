@@ -116,12 +116,11 @@ JSON, is sent with `strict=False` and unchanged.
 **Enforced at.** `platos_engine/gatekeeper.py` (`_record_rejection`, `_persist`), `platos_engine/persistence.py` (`EventLog`).
 **Falsify.** `tests/test_persistence.py`: a rejection event is asserted to carry the fields and to carry no `value`; the counters are asserted to count by reason; the committed event is asserted to carry no value either.
 
-## I18 — The audit trail's completeness is checked, not assumed
+## I16 — Restore is a load, never a write path
 
-**Guarantee.** The event log records every commit and every refusal the Gatekeeper makes. The write-ahead log is made durable before the event log is written, so a crash between the two leaves a durable commit that the audit trail does not record. The restore detects that and reports it, rather than leaving an audit trail that looks complete and is not. A restore that cannot read the audit trail reports that too, and still rebuilds the board: the board comes from the log, and the audit cannot be repaired either way.
-**Enforced at.** `platos_engine/persistence.py` (`_audit_gaps`, called by `restore_board`), `platos_engine/gatekeeper.py` (`_append_batch`, `_append_commit_events`).
-**Falsify.** `tests/test_route_crash.py`: a crash between the log and the event leaves the note in the restored board and a reported hole in the audit; a crash after the event leaves no hole; a corrupt event log is reported and the board still restores.
-
+**Guarantee.** A restore reads the persisted state and returns a board. It never commits a delta, never appends a history entry, and never contacts an inference service. A restore that cannot trust the persisted state refuses rather than guessing: a log with no readable snapshot is refused, because the mission frame cannot be recovered; a corrupt line is refused; a truncated tail is discarded and reported; a gap stops the replay and is reported.
+**Enforced at.** `platos_engine/persistence.py` (`restore_board`, `RestoreError`, `RestoreReport`), `platos_engine/cli.py` (`build_runtime` restores at startup and reports what it did).
+**Falsify.** `tests/test_persistence.py`: the corrupt-line and missing-snapshot tests assert a refusal; the truncated-tail and gap tests assert a report.
 ## I17 — A route writes through the Gatekeeper, as itself
 
 **Guarantee.** A route's proposals are committed by the Gatekeeper through the same validation, freshness check, and atomic publish as a worker proposal. The seam adds three guarantees of its own: the proposal names the sequence the route read, its `agent_id` is the route's own name, and one route turn proposes at most eight deltas. A route therefore cannot write as another writer, cannot write over a board that advanced since it read, and cannot add an unbounded number of deltas in one turn. A read-only route proposes nothing at all, so it cannot write at all.
@@ -129,11 +128,12 @@ JSON, is sent with `strict=False` and unchanged.
 **Caveats.** The route's stamp is still assigned by the core — the handler is core code — but it is checked rather than trusted. The sequence check is independent of the Gatekeeper's configurable `require_expected_seq`, so a deployment that relaxes the Gatekeeper's freshness rule does not relax the seam's. The bound is on the number of deltas, not their size: the Gatekeeper still bounds each value.
 **Falsify.** `tests/test_route_seam.py`: a route that writes as another writer, one that writes against another sequence, one that proposes more than eight deltas, and one that reports the outcome of its own write.
 
-## I16 — Restore is a load, never a write path
+## I18 — The audit trail's completeness is checked, not assumed
 
-**Guarantee.** A restore reads the persisted state and returns a board. It never commits a delta, never appends a history entry, and never contacts an inference service. A restore that cannot trust the persisted state refuses rather than guessing: a log with no readable snapshot is refused, because the mission frame cannot be recovered; a corrupt line is refused; a truncated tail is discarded and reported; a gap stops the replay and is reported.
-**Enforced at.** `platos_engine/persistence.py` (`restore_board`, `RestoreError`, `RestoreReport`), `platos_engine/cli.py` (`build_runtime` restores at startup and reports what it did).
-**Falsify.** `tests/test_persistence.py`: the corrupt-line and missing-snapshot tests assert a refusal; the truncated-tail and gap tests assert a report.
+**Guarantee.** The event log records every commit and every refusal the Gatekeeper makes. The write-ahead log is made durable before the event log is written, so a crash between the two leaves a durable commit that the audit trail does not record. The restore detects that and reports it, rather than leaving an audit trail that looks complete and is not. A restore that cannot read the audit trail reports that too, and still rebuilds the board: the board comes from the log, and the audit cannot be repaired either way.
+**Enforced at.** `platos_engine/persistence.py` (`_audit_gaps`, called by `restore_board`), `platos_engine/gatekeeper.py` (`_append_batch`, `_append_commit_events`).
+**Falsify.** `tests/test_route_crash.py`: a crash between the log and the event leaves the note in the restored board and a reported hole in the audit; a crash after the event leaves no hole; a corrupt event log is reported and the board still restores.
+
 
 ## What is NOT guaranteed
 
@@ -169,3 +169,5 @@ To preserve these invariants, an implementer must:
 8. Preserve the reserved mission keys and the frozen mission field.
 9. Keep the write order: the log first, then the event log, then the compaction, then the publish. The log's `fsync` is the commit point.
 10. Keep the event log free of values, and keep it untruncated.
+11. Route every proposal a route makes through the Gatekeeper, stamped with the sequence the route read and the route's own name as the writer, and keep one route turn bounded.
+12. Compare the audit trail against the write-ahead log at restore, and report a gap rather than leaving an audit trail that looks complete and is not.
