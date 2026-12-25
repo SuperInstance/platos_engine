@@ -64,13 +64,13 @@ jobs:
     name: Publish to PyPI
     needs: build
     runs-on: ubuntu-latest
-    # PyPI's trusted publisher matches on the environment name. The name here
-    # and the one recorded on pypi.org have to be the same.
+    # The environment still gates the publish on a human approval. It is what
+    # turns "the workflow ran" into "somebody asked for this".
     environment:
       name: pypi
       url: https://pypi.org/project/platos-engine/
     permissions:
-      id-token: write
+      contents: read
     steps:
       - name: Download the distribution packages
         uses: actions/download-artifact@634f93cb2916e3fdff6788551b99b062d0335ce0
@@ -79,3 +79,9 @@ jobs:
           path: dist/
       - name: Publish to PyPI
         uses: pypa/gh-action-pypi-publish@7245906fb61fa33a13554f9d5fb856fe61758086
+        with:
+          # The account-wide PyPI API token, held in this repository's secret
+          # store. It is never printed, never logged, and never leaves the
+          # secret store.
+          password: ${{ secrets.PYPI_API_TOKEN }}
+          repository_url: https://upload.pypi.org/legacy/
