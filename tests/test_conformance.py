@@ -15,6 +15,7 @@ import pytest
 from platos_engine.conformance import (
     CORPUS_VERSION,
     DELIVERIES,
+    EXPECTATION_KEYS,
     OUTCOMES,
     CorpusVersionError,
     case,
@@ -83,6 +84,10 @@ def test_the_corpus_is_well_formed() -> None:
         for transport, overrides in (entry.get("expect_by_transport") or {}).items():
             assert transport in {"core", "mcp", "http"}, transport
             assert overrides, f"{entry['name']} has an empty override for {transport}"
+            unknown = sorted(set(overrides) - EXPECTATION_KEYS)
+            assert not unknown, (
+                f"{entry['name']} names an unknown expectation for {transport}: {unknown}"
+            )
         for transport in ("core", "mcp", "http"):
             stated = expectations(entry, transport)
             assert stated.get("outcome") in OUTCOMES, entry["name"]
@@ -135,3 +140,56 @@ def test_the_cases_that_depend_on_the_freshness_rule_say_so() -> None:
         "propose_delta_with_a_null_sequence_is_rejected",
     ):
         assert gatekeeper_options(case(name)) == {"require_expected_seq": True}
+
+
+def test_a_transport_can_say_that_an_expectation_does_not_apply_to_it() -> None:
+    """A transport that has no payload for a case can say so.
+
+    The merge used to be shallow: a transport could add an expectation or
+    replace one, but not remove one, so a case whose shape genuinely differs
+    per transport had to leave the base empty and repeat the whole
+    expectation for every transport.
+    """
+    entry = {
+        "name": "a_case",
+        "op": "read_state",
+        "expect": {"outcome": "ok", "payload_has": {"seq": 0, "complete": True}},
+        "expect_by_transport": {"mcp": {"payload_has": None}},
+    }
+    assert expectations(entry, "mcp") == {"outcome": "ok"}
+    assert expectations(entry, "http")["payload_has"] == {"seq": 0, "complete": True}
+
+
+def test_a_transport_can_remove_one_path_of_an_expectation() -> None:
+    """A transport can drop one path and keep the rest."""
+    entry = {
+        "name": "a_case",
+        "op": "read_state",
+        "expect": {"payload_has": {"seq": 0, "complete": True}},
+        "expect_by_transport": {"mcp": {"payload_has": {"complete": None}}},
+    }
+    assert expectations(entry, "mcp")["payload_has"] == {"seq": 0}
+    assert expectations(entry, "http")["payload_has"] == {"seq": 0, "complete": True}
+
+
+def test_the_shipped_corpus_uses_the_removal() -> None:
+    """The feature is exercised by the corpus the core ships.
+
+    The subscription is the case whose shape differs: the MCP server has no
+    subscription tool, so it has no payload for the case, while the core and
+    the HTTP server both answer with the polling cursor.
+    """
+    entry = case("subscribe_reports_what_the_board_did_since_a_sequence")
+    assert expectations(entry, "core")["payload_has"] == {"source": "polling", "complete": True}
+    assert "payload_has" not in expectations(entry, "mcp")
+    assert "payload_has_keys" not in expectations(entry, "mcp")
+    assert expectations(entry, "http")["http_status"] == 200
+
+
+def test_reading_the_expectations_does_not_change_the_case() -> None:
+    """The merge must not edit the corpus it read the expectations from."""
+    entry = case("subscribe_reports_what_the_board_did_since_a_sequence")
+    before = json.dumps(entry, sort_keys=True)
+    for transport in ("core", "mcp", "http"):
+        expectations(entry, transport)
+    assert json.dumps(entry, sort_keys=True) == before

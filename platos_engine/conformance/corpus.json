@@ -142,23 +142,21 @@
       "arguments": {},
       "expect": {
         "outcome": "ok",
-        "delivery": "body"
+        "delivery": "body",
+        "payload_has_keys": ["seq", "from_seq", "advanced", "complete"],
+        "payload_has": {"source": "polling", "complete": true}
       },
       "expect_by_transport": {
-        "core": {
-          "payload_has_keys": ["seq", "from_seq", "advanced", "complete"],
-          "payload_has": {"source": "polling", "complete": true}
-        },
         "http": {
-          "http_status": 200,
-          "payload_has_keys": ["seq", "from_seq", "advanced", "complete"],
-          "payload_has": {"source": "polling", "complete": true}
+          "http_status": 200
         },
         "mcp": {
           "outcome": "rejected",
           "delivery": "exception",
           "error_code": "invalid_request",
-          "retryable": "terminal"
+          "retryable": "terminal",
+          "payload_has": null,
+          "payload_has_keys": null
         }
       }
     },
