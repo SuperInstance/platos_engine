@@ -39,6 +39,20 @@ jobs:
           ls -l dist/
           test "$(ls dist/*.whl | wc -l)" -eq 1
           test "$(ls dist/*.tar.gz | wc -l)" -eq 1
+      - name: The wheel and the source distribution carry the version in pyproject.toml
+        run: |
+          set -euo pipefail
+          version=$(python -c "import tomllib, pathlib; print(tomllib.loads(pathlib.Path('pyproject.toml').read_text())['project']['version'])")
+          ls dist/
+          case "$(ls dist/*.whl)" in
+            *-"$version"-*.whl) echo "the wheel is version $version" ;;
+            *) echo "::error::the built wheel is not version $version; publishing it would spend the version on PyPI, and PyPI does not allow a version to be uploaded twice"; exit 1 ;;
+          esac
+          case "$(ls dist/*.tar.gz)" in
+            *-"$version".tar.gz) echo "the source distribution is version $version" ;;
+            *) echo "::error::the source distribution is not version $version"; exit 1 ;;
+          esac
+
       - name: Store the distribution packages
         uses: actions/upload-artifact@330a01c490aca151604b8cf639adc76d48f6c5d4
         with:
