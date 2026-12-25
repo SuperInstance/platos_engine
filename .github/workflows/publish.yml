@@ -1,0 +1,67 @@
+name: Publish
+
+# The package is published by hand, not by a tag push, because the three
+# packages are ordered: the core has to be on PyPI before the two transports
+# can install it. A manual dispatch makes that order visible instead of
+# racing it.
+on:
+  workflow_dispatch:
+    inputs:
+      ref:
+        description: The tag to publish
+        required: true
+        type: string
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    name: Build the distribution
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+          ref: ${{ inputs.ref }}
+      - name: Set up Python
+        uses: actions/setup-python@0b93645e9fea7318ecaed2b359559ac225c90a2b
+        with:
+          python-version: "3.12"
+      - name: Install the build frontend
+        run: python -m pip install build
+      - name: Build the wheel and the source distribution
+        run: python -m build
+      - name: Both kinds of distribution are present
+        run: |
+          set -euo pipefail
+          ls -l dist/
+          test "$(ls dist/*.whl | wc -l)" -eq 1
+          test "$(ls dist/*.tar.gz | wc -l)" -eq 1
+      - name: Store the distribution packages
+        uses: actions/upload-artifact@330a01c490aca151604b8cf639adc76d48f6c5d4
+        with:
+          name: python-package-distributions
+          path: dist/
+          if-no-files-found: error
+
+  publish:
+    name: Publish to PyPI
+    needs: build
+    runs-on: ubuntu-latest
+    # PyPI's trusted publisher matches on the environment name. The name here
+    # and the one recorded on pypi.org have to be the same.
+    environment:
+      name: pypi
+      url: https://pypi.org/project/platos-engine/
+    permissions:
+      id-token: write
+    steps:
+      - name: Download the distribution packages
+        uses: actions/download-artifact@634f93cb2916e3fdff6788551b99b062d0335ce0
+        with:
+          name: python-package-distributions
+          path: dist/
+      - name: Publish to PyPI
+        uses: pypa/gh-action-pypi-publish@7245906fb61fa33a13554f9d5fb856fe61758086
