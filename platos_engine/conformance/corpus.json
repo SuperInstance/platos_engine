@@ -103,6 +103,28 @@
       "name": "propose_delta_requires_the_freshness_declaration",
       "op": "propose_delta",
       "arguments": {"op": "set_fact", "key": "conformance-fact", "value": 1},
+      "gatekeeper": {"require_expected_seq": true},
+      "expect": {
+        "outcome": "rejected",
+        "delivery": "body",
+        "error_code": "validation_rejected",
+        "retryable": "terminal"
+      },
+      "expect_by_transport": {
+        "mcp": {"delivery": "exception"},
+        "http": {"http_status": 422}
+      }
+    },
+    {
+      "name": "propose_delta_with_a_null_sequence_is_rejected",
+      "op": "propose_delta",
+      "arguments": {
+        "op": "set_fact",
+        "key": "conformance-fact",
+        "value": 1,
+        "expected_seq": null
+      },
+      "gatekeeper": {"require_expected_seq": true},
       "expect": {
         "outcome": "rejected",
         "delivery": "body",

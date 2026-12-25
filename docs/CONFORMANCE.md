@@ -44,6 +44,18 @@ error code, the retryability, and the payload. The `expect_by_transport`
 block states the part that is a transport's own: the MCP server delivers a
 rejection by raising, the HTTP server turns a code into a status.
 
+A case that depends on a configuration states it, in a `gatekeeper` block:
+
+```json
+{"name": "propose_delta_requires_the_freshness_declaration",
+ "gatekeeper": {"require_expected_seq": true}}
+```
+
+The answer to that case is true only while the freshness rule is on, and the
+rule is configurable. A case that stated nothing would be checked against
+whatever default the reader happened to have, which is not a fact anybody
+can rely on.
+
 Every case runs against a fresh board, so no case depends on another.
 
 ## What a transport does with it
@@ -75,3 +87,9 @@ The corpus covers the answer, and only the answer. No case contacts a model,
 a cloud provider, a network or a container, and no case measures a latency.
 A green corpus says the transports agree with the core about what a request
 means. It says nothing about a deployment, a provider or a speed.
+
+It also says nothing about a corpus in a format it does not know. The
+reader refuses one: `parse_corpus` raises `CorpusVersionError` for a
+version it does not understand, because a reader that guessed at an unfamiliar
+format would check answers against rules it does not have and report a pass
+it did not earn.

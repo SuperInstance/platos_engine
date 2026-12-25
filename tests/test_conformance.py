@@ -8,16 +8,22 @@ against the same corpus in their own repositories.
 
 from __future__ import annotations
 
+import json
+
 import pytest
 
 from platos_engine.conformance import (
     CORPUS_VERSION,
     DELIVERIES,
     OUTCOMES,
+    CorpusVersionError,
+    case,
     cases,
     check,
     expectations,
+    gatekeeper_options,
     load_corpus,
+    parse_corpus,
     run_core_case,
 )
 from platos_engine.engine import Engine
@@ -51,12 +57,12 @@ class _Responder:
         return f"answer at seq {board.seq}"
 
 
-def make_sdk() -> PlatoSDK:
-    """Return an SDK over a fresh board."""
+def make_sdk(entry: dict) -> PlatoSDK:
+    """Return an SDK over a fresh board, with the configuration the case states."""
     board = Blackboard(mission=MissionFrame(goal="conformance"))
     engine = Engine(
         board=board,
-        gatekeeper=Gatekeeper(),
+        gatekeeper=Gatekeeper(**gatekeeper_options(entry)),
         router=_Router(),
         responder=_Responder(),
     )
@@ -87,6 +93,33 @@ def test_the_corpus_is_well_formed() -> None:
 
 @pytest.mark.parametrize("entry", cases(), ids=lambda entry: entry["name"])
 async def test_the_core_keeps_every_answer_the_corpus_states(entry: dict) -> None:
-    replies = await run_core_case(make_sdk(), entry)
+    replies = await run_core_case(make_sdk(entry), entry)
     failures = check(replies, entry, transport="core")
     assert not failures, f"{entry['name']}: " + "; ".join(failures)
+
+
+def test_a_corpus_in_a_format_this_reader_does_not_know_is_refused() -> None:
+    """An unfamiliar corpus is refused, not guessed at."""
+    with pytest.raises(CorpusVersionError):
+        parse_corpus(json.dumps({"version": "999", "cases": []}))
+
+
+def test_the_corpus_in_this_package_is_a_format_this_reader_knows() -> None:
+    assert load_corpus()["version"] == CORPUS_VERSION
+
+
+def test_every_case_names_a_gatekeeper_configuration_that_exists() -> None:
+    """A case that states a configuration states a real one."""
+    for entry in cases():
+        options = gatekeeper_options(entry)
+        if options:
+            Gatekeeper(**options)
+
+
+def test_the_cases_that_depend_on_the_freshness_rule_say_so() -> None:
+    """The freshness answers hold only under the configuration the cases state."""
+    for name in (
+        "propose_delta_requires_the_freshness_declaration",
+        "propose_delta_with_a_null_sequence_is_rejected",
+    ):
+        assert gatekeeper_options(case(name)) == {"require_expected_seq": True}

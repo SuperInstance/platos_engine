@@ -37,6 +37,16 @@ from platos_engine.protocol import PROTOCOL_VERSION, Envelope
 #: not understand should refuse it rather than guess.
 CORPUS_VERSION = "1"
 
+
+class CorpusVersionError(RuntimeError):
+    """Raised when a corpus is written in a format this reader does not know.
+
+    The corpus names the answer each request must get. A reader that guesses
+    at an unfamiliar format would check the answers against rules it does not
+    have, and report a pass it did not earn.
+    """
+
+
 #: The outcome names a reply can have.
 OUTCOMES = ("committed", "rejected", "ok")
 
@@ -46,10 +56,38 @@ DELIVERIES = ("body", "exception")
 _MISSING = object()
 
 
+def parse_corpus(text: str) -> dict[str, Any]:
+    """Return the corpus held in `text`, refusing a format this reader does not know.
+
+    The version is checked before the cases are read. An unknown version is
+    refused rather than guessed at.
+    """
+    corpus = json.loads(text)
+    version = str(corpus.get("version", ""))
+    if version != CORPUS_VERSION:
+        raise CorpusVersionError(
+            f"the corpus is version {version!r}; this reader understands version {CORPUS_VERSION!r}"
+        )
+    return corpus
+
+
 def load_corpus() -> dict[str, Any]:
     """Return the corpus exactly as it is stored."""
     text = resources.files(__package__).joinpath("corpus.json").read_text(encoding="utf-8")
-    return json.loads(text)
+    return parse_corpus(text)
+
+
+def gatekeeper_options(entry: dict[str, Any]) -> dict[str, Any]:
+    """Return the gatekeeper configuration a case's answer assumes.
+
+    A case that depends on a configuration states it, so a reader does not
+    inherit a default by accident. An empty mapping means the core's own
+    defaults.
+    """
+    options = entry.get("gatekeeper")
+    if not isinstance(options, dict):
+        return {}
+    return dict(options)
 
 
 def cases() -> list[dict[str, Any]]:
