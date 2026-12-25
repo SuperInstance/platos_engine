@@ -47,6 +47,40 @@ error code, the retryability, and the payload. The `expect_by_transport`
 block states the part that is a transport's own: the MCP server delivers a
 rejection by raising, the HTTP server turns a code into a status.
 
+A transport may also say that an expectation does not apply to it. A `null`
+in the transport's block removes the expectation it names, and a `null` for
+one path inside a path-keyed expectation removes that path:
+
+```json
+{
+  "name": "subscribe_reports_what_the_board_did_since_a_sequence",
+  "op": "subscribe",
+  "expect": {
+    "outcome": "ok",
+    "delivery": "body",
+    "payload_has_keys": ["seq", "from_seq", "advanced", "complete"],
+    "payload_has": {"source": "polling", "complete": true}
+  },
+  "expect_by_transport": {
+    "http": {"http_status": 200},
+    "mcp": {
+      "outcome": "rejected",
+      "delivery": "exception",
+      "error_code": "invalid_request",
+      "retryable": "terminal",
+      "payload_has": null,
+      "payload_has_keys": null
+    }
+  }
+}
+```
+
+The MCP server has no subscription tool, so it has no payload for that case.
+The shape is stated once, in the base, and the transport says what is
+different about it, including "not this one". Before this, a case whose
+shape differed per transport had to leave the base empty and repeat the whole
+expectation for every transport.
+
 A case that depends on a configuration states it, in a `gatekeeper` block:
 
 ```json

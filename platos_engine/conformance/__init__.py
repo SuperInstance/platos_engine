@@ -53,6 +53,22 @@ OUTCOMES = ("committed", "rejected", "ok")
 #: How a reply reached the caller.
 DELIVERIES = ("body", "exception")
 
+#: The expectations a case may state, in its base block or in a transport's.
+EXPECTATION_KEYS = frozenset(
+    {
+        "outcome",
+        "delivery",
+        "error_code",
+        "retryable",
+        "error_details_has",
+        "payload_has",
+        "payload_has_keys",
+        "payload_lacks",
+        "http_status",
+        "repeat",
+    }
+)
+
 _MISSING = object()
 
 
@@ -109,9 +125,40 @@ def expectations(entry: dict[str, Any], transport: str) -> dict[str, Any]:
     The case states what must be the same everywhere. A transport states the
     part that is its own: how it delivers a rejection, which HTTP status a
     code becomes.
+
+    A transport may also say that an expectation does not apply to it. A
+    `null` in the transport's block removes the expectation it names, and a
+    `null` for one path inside a path-keyed expectation removes that path.
+    So a case whose shape genuinely differs per transport states the shape
+    once, in the base, and each transport states what is different about it,
+    including "not this one". Without that, the only way to write such a case
+    was to leave the base empty and repeat the whole expectation per
+    transport.
     """
     merged = dict(entry.get("expect", {}))
-    merged.update(entry.get("expect_by_transport", {}).get(transport, {}))
+    override = entry.get("expect_by_transport", {}).get(transport, {}) or {}
+    for key, value in override.items():
+        if value is None:
+            merged.pop(key, None)
+        elif isinstance(value, dict) and isinstance(merged.get(key), dict):
+            merged[key] = _merge_paths(merged[key], value)
+        else:
+            merged[key] = value
+    return merged
+
+
+def _merge_paths(base: dict[str, Any], override: dict[str, Any]) -> dict[str, Any]:
+    """Return the base's paths with the override's paths applied.
+
+    A path the override names with `null` is removed; a path it names with a
+    value replaces the base's. The base is not modified.
+    """
+    merged = dict(base)
+    for path, value in override.items():
+        if value is None:
+            merged.pop(path, None)
+        else:
+            merged[path] = value
     return merged
 
 
