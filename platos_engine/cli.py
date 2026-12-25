@@ -101,16 +101,26 @@ def build_runtime(
         conflict_policy=gatekeeper_cfg.get("conflict_policy", "last_write_wins"),
         snapshot_every_commits=int(board_cfg.get("snapshot_every_commits", 10)),
     )
-    router_arguments = {
-        "confidence_threshold": float(router_cfg.get("confidence_threshold", 0.72)),
-        "ambiguity_threshold": float(router_cfg.get("ambiguity_threshold", 0.65)),
-        "require_sim_for_quantitative": bool(router_cfg.get("require_sim_for_quantitative", True)),
-    }
+    confidence_threshold = float(router_cfg.get("confidence_threshold", 0.72))
+    ambiguity_threshold = float(router_cfg.get("ambiguity_threshold", 0.65))
+    require_sim_for_quantitative = bool(router_cfg.get("require_sim_for_quantitative", True))
     registry = _build_route_registry(cfg, routes)
     router = (
-        RuleRouter(**router_arguments, routes=registry)
+        RuleRouter(
+            confidence_threshold=confidence_threshold,
+            ambiguity_threshold=ambiguity_threshold,
+            require_sim_for_quantitative=require_sim_for_quantitative,
+            routes=registry,
+        )
         if rule_router
-        else StructuredRouter(local_client, prompts=prompts, **router_arguments, routes=registry)
+        else StructuredRouter(
+            local_client,
+            prompts=prompts,
+            confidence_threshold=confidence_threshold,
+            ambiguity_threshold=ambiguity_threshold,
+            require_sim_for_quantitative=require_sim_for_quantitative,
+            routes=registry,
+        )
     )
     cloud_client = None
     cloud = None

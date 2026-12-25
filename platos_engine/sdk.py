@@ -276,7 +276,7 @@ class PlatoSDK:
         self._turn_order: list[str] = []
         self._expired_turns: deque[str] = deque(maxlen=_EXPIRED_TURN_LIMIT)
         self._idempotent: dict[str, _IdempotentEntry] = {}
-        self._in_flight: dict[str, asyncio.Task[SubmitTurnResponse]] = {}
+        self._in_flight: dict[str, _InFlight] = {}
         self._owners: set[asyncio.Task[SubmitTurnResponse]] = set()
 
     async def submit_turn(
@@ -639,6 +639,14 @@ class PlatoSDK:
             )
         op = envelope.op
         payload = envelope.payload
+        body: (
+            SubmitTurnResponse
+            | ReadStateResponse
+            | ReadDiffResponse
+            | ProposeDeltaResponse
+            | SubscribeResponse
+            | ReadTurnResponse
+        )
         try:
             if op == "submit_turn":
                 body = await self.submit_turn(

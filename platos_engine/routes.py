@@ -222,7 +222,8 @@ class RouteRegistry:
         if rule.when == "quantitative":
             return assessment.quantitative
         if rule.when == "prefix":
-            return bool(rule.prefix) and turn.startswith(rule.prefix)
+            prefix = rule.prefix
+            return prefix is not None and prefix != "" and turn.startswith(prefix)
         if rule.when == "ambiguity":
             threshold = rule.threshold if rule.threshold is not None else ambiguity_threshold
             return assessment.ambiguity >= threshold

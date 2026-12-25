@@ -529,6 +529,34 @@ class Gatekeeper:
             warnings.extend(self._compact(candidate))
         return warnings
 
+    def _require_wal(self) -> WriteAheadLog:
+        """Return the write-ahead log, or refuse.
+
+        The log is the commit point: a commit that cannot be written to it
+        is not a commit. Every caller of this is already guarded by the
+        storage configuration, so reaching the refusal means the guard and
+        the log disagree, which is a fault rather than a state a caller can
+        ask for.
+        """
+        wal = self._wal
+        if wal is None:
+            raise ValueError("persistence is not configured: there is no write-ahead log")
+        return wal
+
+    def _require_events(self) -> EventLog:
+        """Return the event log, or refuse: there is nowhere to record."""
+        events = self._events
+        if events is None:
+            raise ValueError("persistence is not configured: there is no event log")
+        return events
+
+    def _require_storage_dir(self) -> Path:
+        """Return the storage directory, or refuse: there is nowhere to write."""
+        storage_dir = self.storage_dir
+        if storage_dir is None:
+            raise ValueError("snapshot persistence is not configured")
+        return storage_dir
+
     def _append_batch(self, committed: list[Delta]) -> None:
         """Append the batch to the log and make it durable.
 
@@ -542,15 +570,15 @@ class Gatekeeper:
             "ts": timestamp(),
             "deltas": [delta.model_dump(mode="json") for delta in committed],
         }
-        self._wal.append(batch)
+        self._require_wal().append(batch)
 
     def _write_mission_snapshot(self, board: Blackboard) -> None:
         """Write the board's mission frame, before the first commit."""
-        write_snapshot(board, self.storage_dir)
+        write_snapshot(board, self._require_storage_dir())
 
     def _append_commit_event(self, delta: Delta) -> None:
         """Record one committed delta in the event log."""
-        self._events.append(
+        self._require_events().append(
             {
                 "type": "committed",
                 "seq": delta.seq,
@@ -608,7 +636,7 @@ class Gatekeeper:
 
     def _write_snapshot(self, candidate: Blackboard) -> Path:
         """Write the compaction snapshot."""
-        return write_snapshot(candidate, self.storage_dir)
+        return write_snapshot(candidate, self._require_storage_dir())
 
     def _append_snapshot_marker(self, candidate: Blackboard, path: Path) -> str | None:
         """Mark the compaction in both logs.
@@ -623,9 +651,9 @@ class Gatekeeper:
             "file": path.name,
             "ts": timestamp(),
         }
-        self._wal.append(marker)
+        self._require_wal().append(marker)
         try:
-            self._events.append(marker)
+            self._require_events().append(marker)
         except OSError as error:
             return f"the compaction marker could not be recorded in the audit trail: {error}."
         return None
@@ -639,9 +667,9 @@ class Gatekeeper:
         trail becomes invisible, and a restore would report an audit trail
         that looks complete and is not.
         """
-        records, _ = self._wal.read_records()
+        records, _ = self._require_wal().read_records()
         try:
-            recorded = self._events.recorded_sequences()
+            recorded = self._require_events().recorded_sequences()
         except (RestoreError, OSError) as error:
             return seq, (
                 f"the log was not truncated: the audit trail could not be read, so it is not "
@@ -659,7 +687,7 @@ class Gatekeeper:
 
     def _truncate_log(self, seq: int, *, marker_seq: int | None = None) -> None:
         """Drop the records the snapshot subsumes."""
-        self._wal.truncate_through(seq, marker_seq=marker_seq)
+        self._require_wal().truncate_through(seq, marker_seq=marker_seq)
 
     def _poison(self, reason: str) -> None:
         """Stop this instance from writing again.

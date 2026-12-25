@@ -241,7 +241,7 @@ class VerifyHandler:
             "complete": False,
             "note": NOTE,
         }
-        errors = ()
+        errors: tuple[TurnError, ...] = ()
         if verdict == "unknown":
             errors = (
                 TurnError(
