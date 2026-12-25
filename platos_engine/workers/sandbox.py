@@ -103,14 +103,17 @@ class SandboxWorker:
         assert process.stdin is not None
         assert process.stdout is not None
         assert process.stderr is not None
-        stdout_task = asyncio.create_task(_drain(process.stdout, self.max_stdout_bytes))
-        stderr_task = asyncio.create_task(_drain(process.stderr, self.max_stdout_bytes))
+        stdin = process.stdin
+        stdout_pipe = process.stdout
+        stderr_pipe = process.stderr
+        stdout_task = asyncio.create_task(_drain(stdout_pipe, self.max_stdout_bytes))
+        stderr_task = asyncio.create_task(_drain(stderr_pipe, self.max_stdout_bytes))
 
         async def execute() -> tuple[int, bytes, bool, bytes, bool]:
             try:
-                process.stdin.write(encoded)
-                await process.stdin.drain()
-                process.stdin.close()
+                stdin.write(encoded)
+                await stdin.drain()
+                stdin.close()
             except BrokenPipeError:
                 pass
             return_code = await process.wait()

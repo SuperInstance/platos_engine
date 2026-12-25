@@ -19,9 +19,11 @@ dependencies = [
 [project.optional-dependencies]
 dev = [
     "build>=1.2,<2",
+    "mypy>=1.11,<2",
     "pytest>=8.3,<10",
     "pytest-asyncio>=0.24,<2",
     "ruff>=0.7,<1",
+    "types-PyYAML>=6.0,<7",
 ]
 
 [project.scripts]
@@ -38,6 +40,12 @@ asyncio_mode = "auto"
 asyncio_default_fixture_loop_scope = "function"
 testpaths = ["tests"]
 addopts = "--strict-config --strict-markers"
+
+# The types are checked, not just written: the annotations are only worth
+# something if something reads them. The gate covers the shipped package.
+[tool.mypy]
+python_version = "3.11"
+files = ["platos_engine"]
 
 [tool.ruff]
 line-length = 100

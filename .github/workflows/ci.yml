@@ -30,6 +30,8 @@ jobs:
         run: python -m ruff check .
       - name: Check formatting
         run: python -m ruff format --check .
+      - name: Check the types
+        run: python -m mypy
       - name: Test deterministic runtime and failure boundaries
         run: python -m pytest -q
       - name: Validate CLI without contacting model services

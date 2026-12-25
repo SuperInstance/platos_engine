@@ -95,7 +95,7 @@ make check
 
 `make demo` runs the real router, cloud worker, Gatekeeper, responder, and state projection over an in-process mocked HTTP transport. It makes no model, cloud, Docker, or hardware requests.
 
-`make check` runs lint, formatting checks, tests, CLI smoke checks, and package builds. Model servers and Docker are not required.
+`make check` runs lint, formatting checks, the type check, tests, CLI smoke checks, and package builds. Model servers and Docker are not required.
 
 ## Run against a local model
 

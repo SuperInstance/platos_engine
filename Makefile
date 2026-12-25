@@ -1,6 +1,6 @@
 PYTHON ?= python3
 
-.PHONY: install up down logs loop demo test lint format-check smoke build check
+.PHONY: install up down logs loop demo test lint format-check types smoke build check
 
 install:
 	$(PYTHON) -m pip install -e ".[dev]"
@@ -29,6 +29,9 @@ lint:
 format-check:
 	$(PYTHON) -m ruff format --check .
 
+types:
+	$(PYTHON) -m mypy
+
 smoke:
 	$(PYTHON) -m platos_engine --help > /dev/null
 	$(PYTHON) -m platos_engine --config configs/thor_128gb.yaml --check
@@ -36,4 +39,4 @@ smoke:
 build:
 	$(PYTHON) -m build
 
-check: lint format-check test smoke build
+check: lint format-check types test smoke build

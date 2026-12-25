@@ -44,7 +44,7 @@ from platos_engine.state import Blackboard, Delta, DeltaProposal, DeltaSource
 KEY_PATTERN = re.compile(r"^[a-z][a-z0-9_.-]{0,63}$")
 
 #: The op the route writes with, and the section it writes to.
-OP = "add_constraint_note"
+OP: Literal["add_constraint_note"] = "add_constraint_note"
 SECTION = "notes"
 
 #: The note every answer carries.

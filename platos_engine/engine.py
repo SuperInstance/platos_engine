@@ -172,14 +172,14 @@ class Engine:
             elif decision.action == RouteAction.FAN_OUT:
                 if self.fanout is None:
                     raise EngineError("fan-out is not configured")
-                outcome = await self.fanout.propose(turn, snapshot)
+                fanout_outcome = await self.fanout.propose(turn, snapshot)
                 errors.extend(
-                    worker_error(failure.role, failure.error) for failure in outcome.failures
+                    worker_error(failure.role, failure.error) for failure in fanout_outcome.failures
                 )
-                if not outcome.proposals:
+                if not fanout_outcome.proposals:
                     raise EngineError("every fan-out branch failed validation or transport")
                 report = await self.gatekeeper.commit_many_reported_async(
-                    self.board, outcome.proposals
+                    self.board, fanout_outcome.proposals
                 )
                 committed.extend(report.committed)
                 warnings.extend(report.warnings)
