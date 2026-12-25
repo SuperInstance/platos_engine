@@ -40,6 +40,18 @@ def test_thor_configuration_uses_character_and_script_limits() -> None:
     assert config["cloud_escalation"]["enabled"] is False
 
 
+def test_the_shipped_configuration_keeps_the_freshness_rule_on() -> None:
+    """The transports rely on the core refusing a proposal with no sequence.
+
+    The rule is configurable, and the transports do not enforce it themselves:
+    the core owns it and answers for it. A deployment that relaxed it would
+    let a proposal commit without saying which board sequence it was based
+    on, so the shipped configuration is checked here.
+    """
+    config = load_config(ROOT / "configs/thor_128gb.yaml", {})
+    assert config["gatekeeper"]["require_expected_seq"] is True
+
+
 def test_makefile_uses_one_explicit_python_interpreter() -> None:
     makefile = (ROOT / "Makefile").read_text(encoding="utf-8")
     assert "$(PYTHON) -m pytest -q" in makefile

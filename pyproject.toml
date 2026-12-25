@@ -31,7 +31,7 @@ platos = "platos_engine.cli:main"
 include = ["platos_engine*"]
 
 [tool.setuptools.package-data]
-platos_engine = ["py.typed"]
+platos_engine = ["py.typed", "conformance/*.json"]
 
 [tool.pytest.ini_options]
 asyncio_mode = "auto"
