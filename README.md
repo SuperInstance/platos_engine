@@ -85,6 +85,15 @@ See [docs/VALIDATION.md](docs/VALIDATION.md) for the exact evidence boundary and
 
 ## Quick start: no services required
 
+The published package:
+
+```bash
+python3 -m pip install platos-engine
+platos --help
+```
+
+Or from source, for the development tools:
+
 ```bash
 git clone https://github.com/SuperInstance/platos_engine.git
 cd platos_engine
