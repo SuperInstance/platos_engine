@@ -396,7 +396,9 @@ No `event` envelope appears here. The protocol declares `kind: "event"` (`protoc
 
 ## 8. The tool surface
 
-`PlatoSDK.tool_specs()` (`sdk.py:233-332`) returns the tool definitions for an MCP or function-calling front-end. The list is **generated from the SDK**; a front-end serves these definitions verbatim and must not re-derive them.
+`PlatoSDK.tool_specs()` (`sdk.py:152-258`) returns the tool definitions for an MCP or function-calling front-end. The list is **generated from the SDK**; a front-end serves these definitions verbatim and must not re-derive them.
+
+The definitions are also readable without an engine, as `platos_engine.sdk.core_tool_specs()` (`sdk.py:152`). They are a property of the core, not of a running board, so a stand-in for the core - a test double, a demo - can publish the contract the core publishes instead of a hand-written copy of it that can drift from the core without anyone noticing.
 
 | Tool | Purpose | Input schema |
 | --- | --- | --- |

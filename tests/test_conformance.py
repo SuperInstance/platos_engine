@@ -29,7 +29,7 @@ from platos_engine.conformance import (
 from platos_engine.engine import Engine
 from platos_engine.gatekeeper import Gatekeeper
 from platos_engine.router import RouteAction, RouterAssessment, RoutingDecision
-from platos_engine.sdk import PlatoSDK
+from platos_engine.sdk import PlatoSDK, core_tool_specs
 from platos_engine.state import Blackboard, MissionFrame
 
 
@@ -96,6 +96,18 @@ async def test_the_core_keeps_every_answer_the_corpus_states(entry: dict) -> Non
     replies = await run_core_case(make_sdk(entry), entry)
     failures = check(replies, entry, transport="core")
     assert not failures, f"{entry['name']}: " + "; ".join(failures)
+
+
+def test_the_corpus_covers_every_operation_the_core_dispatches() -> None:
+    """Every operation the core dispatches has a case in the corpus.
+
+    An operation with no case is an operation nobody checked. The core's tools
+    are the operations a front-end calls; `subscribe` is dispatched by the
+    core and served over HTTP, but it is not one of the MCP tools.
+    """
+    ops = {entry["op"] for entry in cases()}
+    dispatched = {spec["name"] for spec in core_tool_specs()} | {"subscribe"}
+    assert dispatched <= ops, f"operations with no corpus case: {sorted(dispatched - ops)}"
 
 
 def test_a_corpus_in_a_format_this_reader_does_not_know_is_refused() -> None:

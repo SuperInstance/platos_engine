@@ -149,6 +149,114 @@ def _wire_code(kind: ErrorKind) -> ErrorCode:
     return mapping.get(kind, ErrorCode.INTERNAL)
 
 
+def core_tool_specs() -> list[dict[str, Any]]:
+    """Return the tool definitions for an MCP or function-calling front-end.
+
+    The definitions are a property of the core, not of an engine, so they can
+    be read without building one. A stand-in for the core publishes the contract
+    the core publishes, rather than a hand-written copy of it that can drift
+    from the core without anyone noticing.
+    """
+    return [
+        {
+            "name": "submit_turn",
+            "description": (
+                "Start a turn against the shared blackboard. Returns a turn id and the "
+                "routing decision; the answer is collected later with read_turn."
+            ),
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "text": {"type": "string", "description": "The user turn."},
+                    "idempotency_key": {
+                        "type": ["string", "null"],
+                        "description": (
+                            "Optional key. Repeating a submit with the same key returns the "
+                            "same turn instead of starting another one."
+                        ),
+                    },
+                },
+                "required": ["text"],
+                "additionalProperties": False,
+            },
+        },
+        {
+            "name": "read_state",
+            "description": (
+                "Read the whole authoritative board: mission, facts, simulation results, "
+                "open questions, notes, and bounded delta history."
+            ),
+            "inputSchema": {
+                "type": "object",
+                "properties": {},
+                "additionalProperties": False,
+            },
+        },
+        {
+            "name": "read_diff",
+            "description": (
+                "Read the bounded state projection used to build model prompts, with "
+                "explicit omission counts and a completeness flag."
+            ),
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "max_items_per_section": {"type": "integer", "minimum": 0},
+                    "max_recent_deltas": {"type": "integer", "minimum": 0},
+                    "max_chars": {"type": "integer", "minimum": 128},
+                },
+                "additionalProperties": False,
+            },
+        },
+        {
+            "name": "propose_delta",
+            "description": (
+                "Propose one structured change to the shared blackboard. The expected_seq "
+                "must be the board sequence that was read. Provenance is assigned by the "
+                "core and cannot be supplied."
+            ),
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "op": {
+                        "type": "string",
+                        "enum": [
+                            "set_fact",
+                            "add_constraint_note",
+                            "record_sim_result",
+                            "set_open_question",
+                        ],
+                    },
+                    "key": {"type": "string"},
+                    "value": {},
+                    "confidence": {"type": "number", "minimum": 0, "maximum": 1},
+                    "evidence_ref": {"type": ["string", "null"]},
+                    "expected_seq": {
+                        "type": "integer",
+                        "minimum": 0,
+                        "description": (
+                            "The board sequence that was read. The core rejects the "
+                            "proposal if the board has advanced since."
+                        ),
+                    },
+                },
+                "required": ["op", "key", "value", "expected_seq"],
+                "additionalProperties": False,
+            },
+        },
+        {
+            "name": "read_turn",
+            "description": "Collect the settled outcome of a turn started by submit_turn.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {"turn_id": {"type": "string"}},
+                "required": ["turn_id"],
+                "additionalProperties": False,
+            },
+        },
+    ]
+
+
 class PlatoSDK:
     """One object an agent-facing front-end calls."""
 
@@ -507,104 +615,7 @@ class PlatoSDK:
 
     def tool_specs(self) -> list[dict[str, Any]]:
         """Return tool definitions for an MCP or function-calling front-end."""
-        return [
-            {
-                "name": "submit_turn",
-                "description": (
-                    "Start a turn against the shared blackboard. Returns a turn id and the "
-                    "routing decision; the answer is collected later with read_turn."
-                ),
-                "inputSchema": {
-                    "type": "object",
-                    "properties": {
-                        "text": {"type": "string", "description": "The user turn."},
-                        "idempotency_key": {
-                            "type": ["string", "null"],
-                            "description": (
-                                "Optional key. Repeating a submit with the same key returns the "
-                                "same turn instead of starting another one."
-                            ),
-                        },
-                    },
-                    "required": ["text"],
-                    "additionalProperties": False,
-                },
-            },
-            {
-                "name": "read_state",
-                "description": (
-                    "Read the whole authoritative board: mission, facts, simulation results, "
-                    "open questions, notes, and bounded delta history."
-                ),
-                "inputSchema": {
-                    "type": "object",
-                    "properties": {},
-                    "additionalProperties": False,
-                },
-            },
-            {
-                "name": "read_diff",
-                "description": (
-                    "Read the bounded state projection used to build model prompts, with "
-                    "explicit omission counts and a completeness flag."
-                ),
-                "inputSchema": {
-                    "type": "object",
-                    "properties": {
-                        "max_items_per_section": {"type": "integer", "minimum": 0},
-                        "max_recent_deltas": {"type": "integer", "minimum": 0},
-                        "max_chars": {"type": "integer", "minimum": 128},
-                    },
-                    "additionalProperties": False,
-                },
-            },
-            {
-                "name": "propose_delta",
-                "description": (
-                    "Propose one structured change to the shared blackboard. The expected_seq "
-                    "must be the board sequence that was read. Provenance is assigned by the "
-                    "core and cannot be supplied."
-                ),
-                "inputSchema": {
-                    "type": "object",
-                    "properties": {
-                        "op": {
-                            "type": "string",
-                            "enum": [
-                                "set_fact",
-                                "add_constraint_note",
-                                "record_sim_result",
-                                "set_open_question",
-                            ],
-                        },
-                        "key": {"type": "string"},
-                        "value": {},
-                        "confidence": {"type": "number", "minimum": 0, "maximum": 1},
-                        "evidence_ref": {"type": ["string", "null"]},
-                        "expected_seq": {
-                            "type": "integer",
-                            "minimum": 0,
-                            "description": (
-                                "The board sequence that was read. The core rejects the "
-                                "proposal if the board has advanced since."
-                            ),
-                        },
-                    },
-                    "required": ["op", "key", "value", "expected_seq"],
-                    "additionalProperties": False,
-                },
-            },
-            {
-                "name": "read_turn",
-                "description": "Collect the settled outcome of a turn started by submit_turn.",
-                "inputSchema": {
-                    "type": "object",
-                    "properties": {"turn_id": {"type": "string"}},
-                    "required": ["turn_id"],
-                    "additionalProperties": False,
-                },
-            },
-        ]
+        return core_tool_specs()
 
     async def dispatch(self, envelope: Envelope) -> Envelope:
         """Handle one request envelope and return one response or error envelope."""

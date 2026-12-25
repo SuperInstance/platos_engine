@@ -17,7 +17,10 @@ decisions live.
 ## What is in it
 
 `platos_engine/conformance/corpus.json` holds the cases. Each case is a
-request and the answer it must get:
+request and the answer it must get. The corpus covers every operation the core
+dispatches, including `subscribe`, which the core serves over HTTP but does
+not publish as an MCP tool; a test says so, so an operation cannot be added
+without a case.
 
 ```json
 {

@@ -137,6 +137,32 @@
       }
     },
     {
+      "name": "subscribe_reports_what_the_board_did_since_a_sequence",
+      "op": "subscribe",
+      "arguments": {},
+      "expect": {
+        "outcome": "ok",
+        "delivery": "body"
+      },
+      "expect_by_transport": {
+        "core": {
+          "payload_has_keys": ["seq", "from_seq", "advanced", "complete"],
+          "payload_has": {"source": "polling", "complete": true}
+        },
+        "http": {
+          "http_status": 200,
+          "payload_has_keys": ["seq", "from_seq", "advanced", "complete"],
+          "payload_has": {"source": "polling", "complete": true}
+        },
+        "mcp": {
+          "outcome": "rejected",
+          "delivery": "exception",
+          "error_code": "invalid_request",
+          "retryable": "terminal"
+        }
+      }
+    },
+    {
       "name": "read_turn_reports_an_unknown_turn",
       "op": "read_turn",
       "arguments": {"turn_id": "conformance-missing-turn"},
